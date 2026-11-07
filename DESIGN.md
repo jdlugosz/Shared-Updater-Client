@@ -1,0 +1,52 @@
+# Shared Updater Client design
+
+## Process and user flow
+
+The shared C# executable runs for one check or package-browser session. A native caller starts `Updater.exe Launcher` using the helper's installed absolute path and `CreateProcessW`. The caller can use the same command on startup and from a periodic main-window timer. The updater owns cadence and networking. A native About dialog can display the last successful check day and start `Updater.exe Launcher --check` for Check now.
+
+An automatic run reads the suite's registration and settings, checks whether it is due, and fetches the suite feed over HTTPS. A selected upgrade opens the package browser and highlights that artifact. A check with no upgrade exits quietly. Check now bypasses cadence and retry delays and opens the full feed, including archives, companion packages, and artifacts for other platforms. The information and download actions are separate. The download dialog starts in the user's Downloads folder and lets them choose a filename and location.
+
+.NET 10 and Windows Forms are the initial runtime and UI choices. The first build is framework-dependent. The eventual shared installer can choose how to provision the Desktop Runtime. A caller can start the helper without waiting for it to finish. One exclusive file handle in the user's local application data serializes sessions for the same suite, including sessions from different logons of the same Windows user. Windows closes the handle if the process terminates.
+
+## Registration, identity, and preferences
+
+Read the 64-bit registry view. Use the stable ASCII suite ID in lowercase for subkeys and HTTP paths. Suite names passed on the command line may use mixed case.
+
+| Registry location | Values |
+| --- | --- |
+| `HKLM\Software\Długosz\Updater` | Unnamed `REG_SZ` value for the machine-wide UUID |
+| `HKCU\Software\Długosz\Updater` | Unnamed `REG_SZ` value for the per-user UUID, global preferences, and `Anonymous` as a DWORD |
+| `HKCU\Software\Długosz\Updater\<suite>` | Suite preferences, `LastSuccessfulCheckDay` as a DWORD, and `RetryAfterUtc` as a QWORD |
+| `HKCU` or `HKLM\Software\Długosz\Updater\Suites\<suite>` | Installed `Package`, `Version`, and `Build` as strings |
+
+The suite installer should preserve an existing UUID when installing another suite or upgrading. Generate a random UUIDv4 when the root value is absent and an installation ID is desired. The helper reads the ID from the hive of the selected copy. A suite-only invocation prefers a per-user registration and then a machine registration. If both copies exist, the caller can pass `--scope user` or `--scope machine`. Without registration, the helper defaults to the per-user scope and has no installed version to compare. A missing ID or a stored Nil UUID produces a Nil request. `Anonymous=1` in HKCU selects Nil for either scope. Runtime checks do not create an installation ID.
+
+Resolve each preference independently from suite, user-wide, then built-in values.
+
+| Preference | Type | Built-in value and behavior |
+| --- | --- | --- |
+| `URLOverride` | `REG_SZ` | `https://updates.dlugosz.enterprises/`. Accept an HTTPS origin, optionally with a port. An empty suite value selects the built-in origin even if the user-wide value specifies a mirror. |
+| `CadenceDays` | `REG_DWORD` | 30 days. Zero disables automatic checks. |
+| `Track` | `REG_SZ` | `current`. To follow beta releases, set `beta` explicitly. |
+
+A successful response, including a valid empty feed, updates `LastSuccessfulCheckDay` to the number of whole UTC days since January 1, 1601. This is FILETIME divided by 864,000,000,000. A missing or future success date makes the next automatic check due. A failed check preserves the successful date and saves a retry time as UTC FILETIME ticks. Start with a randomized 15–30 minute delay, honor a later HTTP 503 Retry-After up to one day, and disregard a stored retry more than a day ahead after a clock change. The helper exits between invocations. An automatic retry happens on the next caller invocation after the delay.
+
+## Server and selection contract
+
+Use `GET /updchk/<uuid>/<suite>` and accept HTTP 200 with `application/atom+xml`. The server also supports repeated `platform` query parameters. The client requests the full feed so the same response can populate the browser. Each request follows the Windows/.NET default proxy configuration. Give checks a deadline and cap the response at 512 KiB. Disable redirects so an intermediary cannot forward the installation ID in the URL. The updater does not display request URLs in errors.
+
+Parse Atom by namespace. The server's version 1 metadata namespace is `https://dlugosz.enterprises/ns/updater/1`. Require the expected suite, catalog revision, and the artifact's package, kind, build, version, platform, information link, enclosure link, byte length, and SHA-256. Ignore optional extension elements. Reject invalid XML, duplicate artifact keys and conflicting track assignments. The entry identity is package, build, and platform. The same build can be offered for multiple platforms. Keep each artifact distinct in the browser.
+
+For automatic upgrade discovery, match the registered primary package and selected track. Prefer the native Windows platform and then `any`. Compare the chosen build to the installed one. The initial comparison accepts one to four dotted numeric components and pads absent trailing components with zero. A different build with a strictly higher numeric version is an upgrade. Entries with unknown required capabilities or a version outside this comparison policy remain visible in manual browsing. A track is a publisher assignment, so archived entries and other tracks do not become automatic upgrades based on version or date alone. The default `current` preference leaves the initial Launcher beta available through manual browsing.
+
+## Download trust and recovery
+
+The feed and enclosure use normal TLS server authentication. A configured mirror is trusted to supply the feed and its download metadata. The server protocol supplies no independent signature for the feed. Before exposing a final filename, stream the payload into a temporary file in the destination folder, verify the exact byte length and SHA-256, and apply Windows Internet zone metadata. The folder must support Windows download security information. Move the verified file into place without replacing an existing file. Failed and canceled downloads remove the temporary file when the filesystem permits. No download or installer runs from an automatic check.
+
+Future installer handoff should confirm the selected package and publisher and record the build actually installed. Rollback should use the exact previously installed build and artifact from local history, even when its original download has been removed. Look for a retained verified installer first, then use the archived enclosure. The publisher's previous-good track can serve as a fallback with an explicit explanation. Suppress the rejected build after successful rollback so the next automatic check does not immediately offer it again.
+
+## Implementation milestones
+
+1. Check cadence and identity, parse the deployed Atom format, resolve the primary upgrade, browse the full feed, and save verified downloads.
+2. Add shared installation and caller discovery. Wire the Launcher startup, timer, About button, and installer registration into the helper contract. Exercise Windows proxy authentication and PAC in a managed environment.
+3. Define publisher verification and installer completion handling. Add persisted installation history, rollback, and rejected-build suppression. Define the helper's own update policy.

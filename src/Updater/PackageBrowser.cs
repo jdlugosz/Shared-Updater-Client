@@ -1,0 +1,237 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace SharedUpdater;
+
+internal sealed class PackageBrowser : Form
+{
+    private readonly UpdateTransport transport;
+    private readonly ListView packages = new()
+    {
+        Dock = DockStyle.Fill,
+        View = View.Details,
+        FullRowSelect = true,
+        HideSelection = false,
+        MultiSelect = false,
+        HeaderStyle = ColumnHeaderStyle.Nonclickable,
+        ShowItemToolTips = true,
+        AccessibleName = "Available packages"
+    };
+    private readonly Button information = new() { Text = "Open &information page", AutoSize = true };
+    private readonly Button download = new() { Text = "&Download…", AutoSize = true };
+    private readonly Button cancel = new() { Text = "&Cancel download", AutoSize = true, Enabled = false };
+    private readonly Label status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
+    private CancellationTokenSource? transfer;
+    private bool closeAfterDownload;
+
+    internal static void Show(AtomFeed feed, Artifact? upgrade, UpdateTransport transport)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using var browser = new PackageBrowser(feed, upgrade, transport);
+        using var emphasis = upgrade is null ? null : new Font(browser.packages.Font, FontStyle.Bold);
+        browser.AddPackages(feed, upgrade, emphasis);
+        Application.Run(browser);
+    }
+
+    private PackageBrowser(AtomFeed feed, Artifact? upgrade, UpdateTransport transport)
+    {
+        this.transport = transport;
+        Text = $"Updates for {feed.Suite}";
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Font;
+        ClientSize = new Size(850, 440);
+        MinimumSize = new Size(560, 300);
+
+        packages.Columns.Add("Title", 295);
+        packages.Columns.Add("Version", 95);
+        packages.Columns.Add("Platform", 125);
+        packages.Columns.Add("Track", 105);
+        packages.Columns.Add("Package", 180);
+
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false
+        };
+        actions.Controls.AddRange([information, download, cancel]);
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(10) };
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        layout.Controls.Add(packages, 0, 0);
+        layout.Controls.Add(actions, 0, 1);
+        layout.Controls.Add(status, 0, 2);
+        Controls.Add(layout);
+
+        status.Text = feed.Artifacts.Count == 0 ? "No packages are available." :
+            upgrade is not null ? "An update is available. The upgrade is highlighted." :
+            "Select a package to see its information page or download it.";
+        packages.SelectedIndexChanged += (_, _) => UpdateButtons();
+        information.Click += (_, _) => OpenInformationPage();
+        download.Click += async (_, _) => await DownloadSelectedAsync();
+        cancel.Click += (_, _) => transfer?.Cancel();
+        UpdateButtons();
+    }
+
+    private Artifact? SelectedArtifact =>
+        packages.SelectedItems.Count == 1 ? (Artifact?)packages.SelectedItems[0].Tag : null;
+
+    private void AddPackages(AtomFeed feed, Artifact? upgrade, Font? emphasis)
+    {
+        ListViewItem? upgradeItem = null;
+        packages.BeginUpdate();
+        foreach (var artifact in feed.Artifacts)
+        {
+            var item = new ListViewItem(
+                [artifact.Title, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), artifact.Package])
+            {
+                Tag = artifact,
+                ToolTipText = artifact.Requirements.Count == 0 ? artifact.Title :
+                    $"{artifact.Title}\r\nRequires {string.Join(", ", artifact.Requirements)}"
+            };
+            if (artifact.Id == upgrade?.Id && emphasis is not null)
+            {
+                item.Font = emphasis;
+                upgradeItem = item;
+            }
+            packages.Items.Add(item);
+        }
+        packages.EndUpdate();
+
+        var initial = upgradeItem ?? (packages.Items.Count > 0 ? packages.Items[0] : null);
+        if (initial is not null)
+        {
+            Shown += (_, _) =>
+            {
+                initial.Selected = true;
+                initial.Focused = true;
+                initial.EnsureVisible();
+                packages.Focus();
+            };
+        }
+    }
+
+    private void UpdateButtons()
+    {
+        bool ready = transfer is null && SelectedArtifact is not null;
+        information.Enabled = ready;
+        download.Enabled = ready;
+        cancel.Enabled = transfer is not null;
+    }
+
+    private void OpenInformationPage()
+    {
+        if (SelectedArtifact is not { } artifact)
+            return;
+        try
+        {
+            using var browser = Process.Start(new ProcessStartInfo(artifact.InformationUri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Win32Exception)
+        {
+            status.Text = "Windows couldn’t open the information page.";
+        }
+    }
+
+    private async Task DownloadSelectedAsync()
+    {
+        if (transfer is not null || SelectedArtifact is not { } artifact)
+            return;
+
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Save verified download",
+            InitialDirectory = DownloadsFolder(),
+            FileName = SuggestedFileName(artifact),
+            AddExtension = false,
+            OverwritePrompt = false
+        };
+        dialog.FileOk += (_, args) =>
+        {
+            if (!File.Exists(dialog.FileName))
+                return;
+            args.Cancel = true;
+            MessageBox.Show(dialog.FileName + " already exists. Choose a different filename.",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        using var cancellation = new CancellationTokenSource();
+        transfer = cancellation;
+        UpdateButtons();
+        cancel.Focus();
+        status.Text = $"Downloading and verifying {artifact.Title}…";
+        try
+        {
+            await transport.DownloadAsync(artifact, dialog.FileName, cancellation.Token);
+            status.Text = $"Verified and saved {Path.GetFileName(dialog.FileName)}.";
+        }
+        catch (OperationCanceledException)
+        {
+            status.Text = cancellation.IsCancellationRequested ? "Download canceled." : "The download timed out.";
+        }
+        catch (UpdateException error)
+        {
+            status.Text = error.Message;
+        }
+        catch (IOException)
+        {
+            status.Text = "The download couldn’t be saved. Check the destination and try again.";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            status.Text = "Windows denied access to the destination. Choose a different folder.";
+        }
+        finally
+        {
+            transfer = null;
+            UpdateButtons();
+            if (closeAfterDownload)
+                Close();
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (transfer is not null)
+        {
+            e.Cancel = true;
+            closeAfterDownload = true;
+            transfer.Cancel();
+        }
+        base.OnFormClosing(e);
+    }
+
+    private static string SuggestedFileName(Artifact artifact)
+    {
+        string name = Uri.UnescapeDataString(artifact.DownloadUri.Segments[^1]);
+        return string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            ? "download"
+            : name;
+    }
+
+    private static string DownloadsFolder()
+    {
+        var downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        int result = SHGetKnownFolderPath(in downloads, 0, IntPtr.Zero, out var path);
+        try
+        {
+            return result == 0 ? Marshal.PtrToStringUni(path) ?? "" : "";
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(path);
+        }
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(in Guid folder, uint flags, IntPtr token, out IntPtr path);
+}
