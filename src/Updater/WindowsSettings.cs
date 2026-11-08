@@ -55,15 +55,15 @@ internal static class WindowsSettings
             throw new InvalidDataException("The Anonymous setting must be 0 or 1.");
 
         using var machine = scope == InstallScope.Machine ? OpenUpdaterKey(InstallScope.Machine) : null;
-        string? text = ReadText(scope == InstallScope.Machine ? machine : user, null);
+        return ParseInstallationId(ReadText(scope == InstallScope.Machine ? machine : user, null));
+    }
+
+    internal static Guid ParseInstallationId(string? text)
+    {
         if (text is null)
             return Guid.Empty;
         if (Guid.TryParseExact(text, "D", out Guid id))
-        {
-            // The wire protocol accepts the Nil ID and RFC variant UUIDv4 values.
-            if (id == Guid.Empty || (id.Version == 4 && (id.ToByteArray()[8] & 0xc0) == 0x80))
-                return id;
-        }
+            return id;
         throw new InvalidDataException("The configured installation ID is invalid.");
     }
 

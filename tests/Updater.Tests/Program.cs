@@ -16,6 +16,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
+    ("Installation IDs preserve tagged and externally assigned UUIDs", CheckInstallationIdsAsync),
     ("HTTP response size and content type bounds", RejectInvalidHttpAsync),
     ("Verified download preserves Windows Internet origin", VerifyDownloadAsync),
     ("Unverified downloads leave no files", RejectInvalidDownloadsAsync),
@@ -209,6 +210,28 @@ static async Task CheckTransportAsync()
     var error = await ThrowsAsync<UpdateException>(() =>
         transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None));
     Require(error.RetryAfter == retryAt, "Server retry deadline survives the check.");
+}
+
+static async Task CheckInstallationIdsAsync()
+{
+    const string tagged = "00000001-7e86-8c4a-9bda-2e77c8dba963";
+    const string random = "00000001-7e86-4c4a-9bda-2e77c8dba963";
+    Require(WindowsSettings.ParseInstallationId(null) == Guid.Empty &&
+        WindowsSettings.ParseInstallationId(Guid.Empty.ToString("D")) == Guid.Empty, "Absent and Nil IDs are anonymous.");
+    Require(WindowsSettings.ParseInstallationId(random).ToString("D") == random, "Accept UUIDv4.");
+    var taggedId = WindowsSettings.ParseInstallationId(tagged.ToUpperInvariant());
+    Require(taggedId.ToString("D") == tagged, "Accept UUIDv8 and preserve the entire ID.");
+    const string external = "00000000-0000-0000-0000-000000000042";
+    Require(WindowsSettings.ParseInstallationId(external).ToString("D") == external, "Accept externally assigned bits.");
+    Throws<InvalidDataException>(() => WindowsSettings.ParseInstallationId("00000001-7e86-8c4a-9bda-2e77c8dba96x"));
+    Throws<InvalidDataException>(() => WindowsSettings.ParseInstallationId("000000017e868c4a9bda2e77c8dba963"));
+
+    using var transport = new UpdateTransport(new FakeHttpHandler((request, _) =>
+    {
+        Require(request.RequestUri?.AbsolutePath == $"/updchk/{tagged}/launcher", "Send the entire UUIDv8 in the check-in route.");
+        return Response(new StringContent(FeedFixture(), Encoding.UTF8, "application/atom+xml"));
+    }));
+    await transport.CheckAsync(new Uri("https://updates.example.invalid"), taggedId, "launcher", CancellationToken.None);
 }
 
 static async Task RejectInvalidHttpAsync()

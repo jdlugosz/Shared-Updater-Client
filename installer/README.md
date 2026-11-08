@@ -15,6 +15,21 @@ The installer writes `ExecutablePath` and `Version` to `Software\Długosz\Update
 
 Setup can upgrade the 1.0.0 Just me test installation and fill in its missing ID. For a 1.0.0 All users test installation, uninstall the old setup from Installed Apps before choosing All users in the current Setup.
 
+## Personal machine tags
+
+You can use an existing UUID from another system as your installation ID. The client and server accept any ID in the hyphenated `8-4-4-4-12` hex format. The all-zero value is reserved for anonymous checks.
+
+To create a tagged UUIDv8, put any eight hex digits in the first group and leave the remaining available bits random. This PowerShell example prints a UUIDv8 with the tag `00000001`.
+
+```powershell
+$groups = (New-Guid).ToString().Split('-')
+$groups[0] = '00000001'
+$groups[2] = '8' + $groups[2].Substring(1)
+$groups -join '-'
+```
+
+To use it, set the **(Default)** string value at `Software\Długosz\Updater` in the hive for the installation. The server records activity for the new UUID separately from earlier activity under the old UUID.
+
 ## Build
 
 Use the .NET 10 SDK, Visual Studio C++ Build Tools with x64 support, and WiX 7.0.1 with matching extensions and native bootstrapper headers. After reviewing and accepting the WiX terms, run the following from the repository root in PowerShell. [WiX binary terms](https://docs.firegiant.com/wix/osmf/)
