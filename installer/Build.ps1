@@ -1,16 +1,20 @@
 param(
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string] $Version = '1.0.2',
+    [string] $Version = '1.0.3',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',
     [string] $BalExtension = 'WixToolset.Bal.wixext',
     [string] $NuGetConfig,
-    [switch] $AcceptWixEula
+    [switch] $AcceptWixEula,
+    [string] $BaFunctionsInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.wixstandardbootstrapperapplicationfunctionapi-7.0.1\lib\native\include",
+    [string] $BootstrapperInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.bootstrapperapplicationapi-7.0.1\build\native\include"
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+$BaFunctionsInclude = (Resolve-Path -LiteralPath $BaFunctionsInclude).Path
+$BootstrapperInclude = (Resolve-Path -LiteralPath $BootstrapperInclude).Path
 
 function Invoke-BuildTool {
     param([string] $Tool, [string[]] $Arguments)
@@ -43,6 +47,10 @@ try {
     $identityDll = Join-Path $nativeDir 'GenerateInstallationId.dll'
     $compile = 'call "{0}" && cl /nologo /W4 /WX /O2 /MT /LD /std:c++17 /Fo{1}\GenerateInstallationId.obj /Fe{2} GenerateInstallationId.cpp bcrypt.lib msi.lib' -f
         $vcvars, $nativeDir, $identityDll
+    Invoke-BuildTool $env:ComSpec @('/d', '/c', $compile)
+    $scopeDll = Join-Path $nativeDir 'DetectSetupScope.dll'
+    $compile = 'call "{0}" && cl /nologo /W4 /WX /O2 /MT /LD /std:c++17 /I"{1}" /I"{2}" /Fo{3}\DetectSetupScope.obj /Fe{4} DetectSetupScope.cpp msi.lib advapi32.lib' -f
+        $vcvars, $BaFunctionsInclude, $BootstrapperInclude, $nativeDir, $scopeDll
     Invoke-BuildTool $env:ComSpec @('/d', '/c', $compile)
 
     $publishArgs = @('publish', $project, '-c', 'Release', '-r', 'win-x64',
@@ -82,6 +90,7 @@ try {
     Invoke-BuildTool $Wix ($wixBuild + @('-ext', $BalExtension,
         '-d', 'DisplayName=Shared Updater Client Setup',
         '-d', 'UpgradeCode={BD0799C1-472D-423B-809A-914AC80BEC77}', '-d', "Version=$Version", '-d', "MsiPath=$msi",
+        '-d', "ScopeActionPath=$(Join-Path $PSScriptRoot $scopeDll)",
         '-d', "RuntimeVersion=$minimumVersion", '-d', "RuntimeUrl=$runtimeUri",
         '-d', "RuntimeSize=$($runtime.size)", '-d', "RuntimeHash=$($runtime.sha512)",
         '-d', "RuntimeFileName=$runtimeFileName", '-o', $setup, $bundleSource))

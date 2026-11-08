@@ -9,6 +9,7 @@
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
                                               ThemeFile="$(sys.SOURCEFILEDIR)SetupTheme.xml"
                                               LicenseUrl="" />
+      <Payload SourceFile="$(var.ScopeActionPath)" bal:BAFunctions="yes" />
     </BootstrapperApplication>
 
     <netfx:DotNetCoreSearch RuntimeType="desktop"

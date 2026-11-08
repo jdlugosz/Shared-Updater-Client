@@ -1,6 +1,6 @@
 # Shared Updater Client setup
 
-Use the x64 Setup executable and choose the installation scope on the first page. **Just me** is the default for a fresh installation. An upgrade keeps the installed scope.
+Use the x64 Setup executable. On a fresh installation, choose the scope on the first page. **Just me** is the default. During an upgrade, the first page shows the existing scope and Setup keeps it.
 
 | Scope | Install location | Discovery hive |
 | --- | --- | --- |
@@ -17,10 +17,22 @@ Setup can upgrade the 1.0.0 Just me test installation and fill in its missing ID
 
 ## Build
 
-Use the .NET 10 SDK, Visual Studio C++ Build Tools with x64 support, and WiX 7.0.1 with matching Netfx and Bal extensions. After reviewing and accepting the WiX terms, run the following from the repository root in PowerShell. [WiX binary terms](https://docs.firegiant.com/wix/osmf/)
+Use the .NET 10 SDK, Visual Studio C++ Build Tools with x64 support, and WiX 7.0.1 with matching extensions and native bootstrapper headers. After reviewing and accepting the WiX terms, run the following from the repository root in PowerShell. [WiX binary terms](https://docs.firegiant.com/wix/osmf/)
 
 ```powershell
 dotnet tool install wix --version 7.0.1 --tool-path .\.local\wix7
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$sdk = (New-Item -ItemType Directory -Force .\.local\installer).FullName
+foreach ($package in 'wixtoolset.bootstrapperapplicationapi', 'wixtoolset.wixstandardbootstrapperapplicationfunctionapi') {
+    $archive = Join-Path $sdk "$package.7.0.1.nupkg"
+    $headers = Join-Path $sdk "$package-7.0.1"
+    if (!(Test-Path -LiteralPath $headers)) {
+        Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$package/7.0.1/$package.7.0.1.nupkg" -OutFile $archive
+        dotnet nuget verify --all $archive
+        if ($LASTEXITCODE -ne 0) { throw "Could not verify $package." }
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $headers)
+    }
+}
 Push-Location .\installer
 $wix = (Resolve-Path ..\.local\wix7\wix.exe).Path
 & $wix extension add WixToolset.Netfx.wixext/7.0.1
@@ -40,3 +52,4 @@ These builds are for local testing. For public release, sign the MSI before embe
 3. Run `reg query "HKCU\Software\Długosz\Updater" /ve /reg:64` and confirm the default string is present. Check that the registered executable opens with `Updater.exe Launcher --check`.
 4. Uninstall from Windows Installed Apps. The updater’s directory and discovery values should be removed. The shared ID and Desktop Runtime should remain.
 5. On a fresh snapshot, choose All users and use the same registry check with HKLM.
+6. Open a newer Setup over each installed scope. Verify the first page shows the existing scope and the upgrade keeps the executable and discovery registration in that scope.

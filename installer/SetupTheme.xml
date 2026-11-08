@@ -60,9 +60,11 @@ This license governs use of the accompanying software. If you use the software, 
             <Button Name="InstallUpdateButton" X="11" Y="-11" Width="200" Height="23" TabStop="yes" FontId="0" EnableCondition="WixStdBAUpdateAvailable" HideWhenDisabled="yes">#(loc.UpdateButton)</Button>
             <Label X="11" Y="173" Width="-11" Height="18" FontId="3" DisablePrefix="yes">Install scope</Label>
             <RadioButtons Name="WixStdBAScope">
-                <RadioButton X="11" Y="194" Height="20" Width="-11" Value="PerUser" EnableCondition="WixBundleAuthoredScope = 2 OR WixBundleAuthoredScope = 3" HideWhenDisabled="yes" FontId="3">#(loc.OptionsPerUserScopeText)</RadioButton>
-                <RadioButton X="11" Y="216" Height="20" Width="-11" Value="PerMachine" EnableCondition="WixBundleAuthoredScope = 2 OR WixBundleAuthoredScope = 3" HideWhenDisabled="yes" FontId="3">#(loc.OptionsPerMachineScopeText)</RadioButton>
+                <RadioButton X="11" Y="194" Height="20" Width="-11" Value="PerUser" VisibleCondition="NOT SetupUpgradeScope" FontId="3">#(loc.OptionsPerUserScopeText)</RadioButton>
+                <RadioButton X="11" Y="216" Height="20" Width="-11" Value="PerMachine" VisibleCondition="NOT SetupUpgradeScope" FontId="3">#(loc.OptionsPerMachineScopeText)</RadioButton>
             </RadioButtons>
+            <Label X="11" Y="194" Height="20" Width="-11" FontId="3" VisibleCondition='SetupUpgradeScope = "PerUser"'>Single user (existing installation)</Label>
+            <Label X="11" Y="194" Height="20" Width="-11" FontId="3" VisibleCondition='SetupUpgradeScope = "PerMachine"'>All users (existing installation)</Label>
             <Button Name="InstallButton" X="-91" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">#(loc.InstallInstallButton)</Button>
             <Button Name="InstallCancelButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
                 <Text>#(loc.InstallCancelButton)</Text>
