@@ -58,7 +58,20 @@ Pop-Location
 
 The build outputs one MSI and one Setup executable under `installer\bin\<version>`. When updating the prerequisite, update `desktop-runtime-x64.json` from Microsoft’s release metadata and check the matching download size and SHA-512. The MSI’s minimum version comes from the updater’s published runtime configuration. [Microsoft download verification](https://learn.microsoft.com/en-us/dotnet/core/install/windows#verify-the-download)
 
-These builds are for local testing. For public release, sign the MSI before embedding it and follow WiX’s engine and bundle signing procedure. [WiX signing](https://docs.firegiant.com/wix/tools/signing/)
+The default build produces unsigned local test packages. For a public release, pass a signing command as `-SignArtifact` to the same build invocation. It receives the full path of each file and must sign and timestamp it in place. Build signs the MSI before embedding it, signs the detached Burn engine, then signs the reassembled Setup executable. [WiX signing](https://docs.firegiant.com/wix/tools/signing/)
+
+For a certificate in the current user's personal store, the signing command can call Windows SDK SignTool as shown below. Set `$signTool`, `$thumbprint`, and `$timestampUrl` for the selected signer first. [Microsoft SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+
+```powershell
+$sign = {
+    param([string] $Path)
+    & $signTool sign /sha1 $thumbprint /fd SHA256 /tr $timestampUrl /td SHA256 $Path
+    if ($LASTEXITCODE -ne 0) { throw "SignTool failed for $Path." }
+}.GetNewClosure()
+.\Build.ps1 -Wix $wix -AcceptWixEula -SignArtifact $sign
+```
+
+The signed build verifies trust and timestamp on all three signatures. It puts the final packages in `installer\bin\<version>\signed` and prints `LAUNCHER_UPDATER_SIGNER_SHA256` for the final Setup certificate. Publish that exact Setup at the versioned URL linked by [the download page](site/index.html). Use the published URL and the printed fingerprint to enable Launcher's PowerShell bootstrap. Keep the versioned executable available for Launcher builds that pin that specific signer certificate.
 
 ## Clean VM check
 

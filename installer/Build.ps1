@@ -8,7 +8,8 @@ param(
     [string] $NuGetConfig,
     [switch] $AcceptWixEula,
     [string] $BaFunctionsInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.wixstandardbootstrapperapplicationfunctionapi-7.0.1\lib\native\include",
-    [string] $BootstrapperInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.bootstrapperapplicationapi-7.0.1\build\native\include"
+    [string] $BootstrapperInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.bootstrapperapplicationapi-7.0.1\build\native\include",
+    [scriptblock] $SignArtifact
 )
 
 Set-StrictMode -Version 2.0
@@ -25,6 +26,17 @@ function Invoke-BuildTool {
     }
 }
 
+function Invoke-ArtifactSigning {
+    param([string] $Path)
+
+    & $SignArtifact $Path | Out-Host
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate -or !$signature.TimeStamperCertificate) {
+        throw "Signing did not produce a trusted, timestamped signature on $Path ($($signature.Status))."
+    }
+    return $signature
+}
+
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $wixVersion = Invoke-BuildTool $Wix @('--version')
@@ -37,6 +49,16 @@ try {
     $outputDir = Join-Path $PSScriptRoot "bin\$Version"
     $nativeDir = "obj\$Version"
     New-Item -ItemType Directory -Force -Path $outputDir, $nativeDir | Out-Null
+    $packageDir = $outputDir
+    if ($SignArtifact) {
+        $signedDir = Join-Path $outputDir 'signed'
+        if (Test-Path -LiteralPath $signedDir) {
+            throw "A signed build already exists at $signedDir. Use a new version for a new release."
+        }
+        $workDir = Join-Path $PSScriptRoot "$nativeDir\signing-$([guid]::NewGuid().ToString('N'))"
+        $packageDir = Join-Path $workDir 'package'
+        New-Item -ItemType Directory -Path $packageDir | Out-Null
+    }
 
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vcvars = Invoke-BuildTool $vswhere @('-latest', '-products', '*', '-requires',
@@ -76,24 +98,48 @@ try {
     $msiSource = Join-Path $PSScriptRoot 'Updater.msi.wxs'
     $bundleSource = Join-Path $PSScriptRoot 'Updater.bundle.wxs'
 
-    $wixBuild = @('build', '-arch', 'x64', '-wx', '-pdbtype', 'none', '-ext', $NetfxExtension)
+    $wixEula = @()
     if ($AcceptWixEula) {
-        $wixBuild += @('-acceptEula', 'wix7')
+        $wixEula = @('-acceptEula', 'wix7')
     }
-    $msi = Join-Path $outputDir "SharedUpdaterClient-$Version-win-x64.msi"
-    $setup = Join-Path $outputDir "SharedUpdaterClient-Setup-$Version-win-x64.exe"
+    $wixBuild = @('build', '-arch', 'x64', '-wx', '-pdbtype', 'none', '-ext', $NetfxExtension) + $wixEula
+    $msi = Join-Path $packageDir "SharedUpdaterClient-$Version-win-x64.msi"
+    $setup = Join-Path $packageDir "SharedUpdaterClient-Setup-$Version-win-x64.exe"
+    $bundle = $setup
     # Preserve the upgrade family for the 1.0.0 Just me test package.
     Invoke-BuildTool $Wix ($wixBuild + @(
         '-d', 'UpgradeCode={BB8D5AD4-FD25-4BFB-8ECF-D206C779D928}',
         '-d', "Version=$Version", '-d', "PublishDir=$publishDir", '-d', "RuntimeVersion=$minimumVersion",
         '-d', "IdentityActionPath=$(Join-Path $PSScriptRoot $identityDll)", '-o', $msi, $msiSource))
+    if ($SignArtifact) {
+        $null = Invoke-ArtifactSigning $msi
+        $bundle = Join-Path $workDir 'UnsignedBundle.exe'
+    }
     Invoke-BuildTool $Wix ($wixBuild + @('-ext', $BalExtension,
         '-d', 'DisplayName=Shared Updater Client Setup',
         '-d', 'UpgradeCode={BD0799C1-472D-423B-809A-914AC80BEC77}', '-d', "Version=$Version", '-d', "MsiPath=$msi",
         '-d', "ScopeActionPath=$(Join-Path $PSScriptRoot $scopeDll)",
         '-d', "RuntimeVersion=$minimumVersion", '-d', "RuntimeUrl=$runtimeUri",
         '-d', "RuntimeSize=$($runtime.size)", '-d', "RuntimeHash=$($runtime.sha512)",
-        '-d', "RuntimeFileName=$runtimeFileName", '-o', $setup, $bundleSource))
+        '-d', "RuntimeFileName=$runtimeFileName", '-o', $bundle, $bundleSource))
+
+    if ($SignArtifact) {
+        $engine = Join-Path $workDir 'BurnEngine.exe'
+        Invoke-BuildTool $Wix (@('burn', 'detach') + $wixEula + @($bundle, '-engine', $engine))
+        $null = Invoke-ArtifactSigning $engine
+        Invoke-BuildTool $Wix (@('burn', 'reattach') + $wixEula + @($bundle, '-engine', $engine, '-o', $setup))
+        $signature = Invoke-ArtifactSigning $setup
+        $certificate = [IO.MemoryStream]::new($signature.SignerCertificate.RawData)
+        try {
+            $fingerprint = (Get-FileHash -InputStream $certificate).Hash
+        }
+        finally {
+            $certificate.Dispose()
+        }
+        [IO.Directory]::Move($packageDir, $signedDir)
+        Write-Output "Signed packages: $signedDir"
+        Write-Output "LAUNCHER_UPDATER_SIGNER_SHA256=$fingerprint"
+    }
 }
 finally {
     Pop-Location
