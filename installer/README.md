@@ -1,6 +1,6 @@
 # Shared Updater Client setup
 
-Choose the x64 package for the application’s installation scope.
+Use the x64 Setup executable and choose the installation scope on the first page. **Just me** is the default for a fresh installation. An upgrade keeps the installed scope.
 
 | Scope | Install location | Discovery hive |
 | --- | --- | --- |
@@ -11,29 +11,32 @@ Setup is a single executable with the MSI embedded. It checks for a compatible x
 
 The standalone MSI is available for direct installation or deployment to machines that already have a compatible runtime. For a fresh install on a machine missing the runtime, it reports the missing prerequisite and directs the user to Setup.
 
-The installer writes `ExecutablePath` and `Version` to `Software\Długosz\Updater\Client` in the 64-bit view of the matching hive. Its uninstall removes its own discovery values.
+The installer writes `ExecutablePath` and `Version` to `Software\Długosz\Updater\Client` in the 64-bit view of the matching hive. It creates the shared UUIDv4 as the unnamed `REG_SZ` value at `Software\Długosz\Updater` when absent. Uninstall removes the discovery values and preserves the shared ID. An existing ID, including a Nil UUID, survives repair and upgrade.
+
+Setup 1.0.1 can upgrade the 1.0.0 Just me test installation and fill in its missing ID. For a 1.0.0 All users test installation, uninstall the old setup from Installed Apps before choosing All users in 1.0.1.
 
 ## Build
 
-Use the .NET 10 SDK and WiX 5.0.2 with matching Netfx and Bal extensions. From the repository root, run the following in PowerShell.
+Use the .NET 10 SDK, Visual Studio C++ Build Tools with x64 support, and WiX 7.0.1 with matching Netfx and Bal extensions. After reviewing and accepting the WiX terms, run the following from the repository root in PowerShell. [WiX binary terms](https://docs.firegiant.com/wix/osmf/)
 
 ```powershell
-dotnet tool install wix --version 5.0.2 --tool-path .\.local\wix
+dotnet tool install wix --version 7.0.1 --tool-path .\.local\wix7
 Push-Location .\installer
-$wix = (Resolve-Path ..\.local\wix\wix.exe).Path
-& $wix extension add WixToolset.Netfx.wixext/5.0.2
-& $wix extension add WixToolset.Bal.wixext/5.0.2
-.\Build.ps1 -Wix $wix
+$wix = (Resolve-Path ..\.local\wix7\wix.exe).Path
+& $wix extension add WixToolset.Netfx.wixext/7.0.1
+& $wix extension add WixToolset.Bal.wixext/7.0.1
+.\Build.ps1 -Wix $wix -AcceptWixEula
 Pop-Location
 ```
 
-The build outputs one MSI and one Setup executable per scope under `installer\bin\<version>`. When updating the prerequisite, update `desktop-runtime-x64.json` from Microsoft’s release metadata and check the matching download size and SHA-512. The MSI’s minimum version comes from the updater’s published runtime configuration. [Microsoft download verification](https://learn.microsoft.com/en-us/dotnet/core/install/windows#verify-the-download)
+The build outputs one MSI and one Setup executable under `installer\bin\<version>`. When updating the prerequisite, update `desktop-runtime-x64.json` from Microsoft’s release metadata and check the matching download size and SHA-512. The MSI’s minimum version comes from the updater’s published runtime configuration. [Microsoft download verification](https://learn.microsoft.com/en-us/dotnet/core/install/windows#verify-the-download)
 
-These builds are for local testing. Public release requires signed MSIs and Setup executables, and a supported WiX build toolchain. Sign the MSI before embedding it and follow WiX’s engine and bundle signing procedure. [WiX signing](https://docs.firegiant.com/wix/tools/signing/) · [WiX support](https://docs.firegiant.com/wix/)
+These builds are for local testing. For public release, sign the MSI before embedding it and follow WiX’s engine and bundle signing procedure. [WiX signing](https://docs.firegiant.com/wix/tools/signing/)
 
 ## Clean VM check
 
-1. On a snapshot without the x64 .NET 10 Desktop Runtime, open the Just me MSI directly and check for the runtime requirement message.
-2. Open the Just me Setup executable. Verify the runtime installs first, followed by the updater in the per-user directory.
-3. Check that the registered executable opens with `Updater.exe Launcher --check`.
-4. Uninstall from Windows Installed Apps. The updater’s directory and discovery values should be removed, and the shared Desktop Runtime should remain.
+1. On a snapshot without the x64 .NET 10 Desktop Runtime, open the MSI directly and check for the runtime requirement message.
+2. Open Setup and keep Just me selected. Verify the runtime installs first, followed by the updater in the per-user directory.
+3. Run `reg query "HKCU\Software\Długosz\Updater" /ve /reg:64` and confirm the default string is present. Check that the registered executable opens with `Updater.exe Launcher --check`.
+4. Uninstall from Windows Installed Apps. The updater’s directory and discovery values should be removed. The shared ID and Desktop Runtime should remain.
+5. On a fresh snapshot, choose All users and use the same registry check with HKLM.

@@ -7,8 +7,8 @@
           UpgradeCode="$(var.UpgradeCode)">
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
-                                              LicenseUrl=""
-                                              SuppressOptionsUI="yes" />
+                                              ThemeFile="$(sys.SOURCEFILEDIR)SetupTheme.xml"
+                                              LicenseUrl="" />
     </BootstrapperApplication>
 
     <netfx:DotNetCoreSearch RuntimeType="desktop"

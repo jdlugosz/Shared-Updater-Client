@@ -24,4 +24,4 @@ The tests run offline using an Atom feed emitted by the server for its example c
 
 ## Windows installer
 
-The x64 Setup executable contains the updater MSI and downloads the .NET 10 Desktop Runtime from Microsoft if needed. The [installer guide](installer/README.md) covers the Just me and All users packages, building, and testing on a clean VM.
+The x64 Setup executable contains the updater MSI and downloads the .NET 10 Desktop Runtime from Microsoft if needed. The [installer guide](installer/README.md) covers choosing Just me or All users, building, and testing on a clean VM.

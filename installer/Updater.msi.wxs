@@ -1,23 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<?if $(var.Scope) = perUser ?>
-  <?define RegistryRoot = HKCU ?>
-  <?define ComponentGuid = "{455A7C0F-4700-42B2-8A7A-BC49AA4C9AB5}" ?>
-<?elseif $(var.Scope) = perMachine ?>
-  <?define RegistryRoot = HKLM ?>
-  <?define ComponentGuid = "{6D96A5C1-963B-4D7C-987D-E6BDC544FE41}" ?>
-<?else ?>
-  <?error Scope must be perUser or perMachine. ?>
-<?endif ?>
-
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
   <Package Name="Shared Updater Client" Manufacturer="Długosz" Language="1033" Codepage="1250"
-           Version="$(var.Version)" UpgradeCode="$(var.UpgradeCode)" Scope="$(var.Scope)"
+           Version="$(var.Version)" UpgradeCode="$(var.UpgradeCode)" Scope="perUserOrMachine"
            InstallerVersion="500" Compressed="yes">
     <SummaryInformation Codepage="1250" />
     <MediaTemplate EmbedCab="yes" />
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Shared Updater Client is already installed." />
+    <Upgrade Id="{C096CB0F-82DA-4302-AC01-340125EAD5D4}">
+      <UpgradeVersion Minimum="1.0.0" Maximum="1.0.0" IncludeMinimum="yes" IncludeMaximum="yes"
+                      OnlyDetect="yes" Property="LEGACYMACHINEUPDATER" />
+    </Upgrade>
+    <Launch Condition='Installed OR NOT LEGACYMACHINEUPDATER OR NOT (ALLUSERS = "1" OR (ALLUSERS = "2" AND NOT (MSIINSTALLPERUSER = "1")))'
+            Message="Uninstall Shared Updater Client 1.0.0 (All users) before installing this version for all users." />
 
     <netfx:DotNetCompatibilityCheck Platform="x64" RuntimeType="desktop"
                                  Version="$(var.RuntimeVersion)" RollForward="latestPatch"
@@ -25,44 +21,54 @@
     <Launch Condition='Installed OR UPDATERDOTNETCHECK = "0"'
             Message="Shared Updater Client requires the x64 .NET Desktop Runtime $(var.RuntimeVersion) or a newer patch. Run Shared Updater Client Setup to install the runtime." />
 
-    <?if $(var.Scope) = perUser ?>
-      <StandardDirectory Id="LocalAppDataFolder">
-        <Directory Id="UserProgramsFolder" Name="Programs">
-          <Directory Id="PublisherFolder" Name="Długosz">
-            <Directory Id="InstallFolder" Name="Updater" />
-          </Directory>
-        </Directory>
-      </StandardDirectory>
-    <?else ?>
-      <StandardDirectory Id="ProgramFiles64Folder">
-        <Directory Id="PublisherFolder" Name="Długosz">
-          <Directory Id="InstallFolder" Name="Updater" />
-        </Directory>
-      </StandardDirectory>
-    <?endif ?>
+    <Property Id="InstallationId" Hidden="yes" />
+    <Binary Id="IdentityAction" SourceFile="$(var.IdentityActionPath)" />
+    <CustomAction Id="GenerateInstallationId" BinaryRef="IdentityAction"
+                  DllEntry="GenerateInstallationId" Execute="immediate" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="GenerateInstallationId" After="InstallValidate" Condition='NOT (REMOVE~="ALL")' />
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="PublisherFolder" Name="Długosz">
+        <Directory Id="InstallFolder" Name="Updater" />
+      </Directory>
+    </StandardDirectory>
 
     <DirectoryRef Id="InstallFolder">
-      <Component Id="UpdaterClient" Guid="$(var.ComponentGuid)" Bitness="always64">
+      <Component Id="UpdaterClient" Guid="{455A7C0F-4700-42B2-8A7A-BC49AA4C9AB5}" Bitness="always64">
         <File Id="UpdaterExe" Source="$(var.PublishDir)\Updater.exe" />
         <File Source="$(var.PublishDir)\Updater.dll" />
         <File Source="$(var.PublishDir)\Updater.deps.json" />
         <File Source="$(var.PublishDir)\Updater.runtimeconfig.json" />
 
-        <RegistryKey Root="$(var.RegistryRoot)" Key="Software\Długosz\Updater\Client">
+        <RegistryKey Root="HKMU" Key="Software\Długosz\Updater\Client">
           <RegistryValue Name="ExecutablePath" Type="string" Value="[#UpdaterExe]" KeyPath="yes" />
           <RegistryValue Name="Version" Type="string" Value="$(var.Version)" />
         </RegistryKey>
 
-        <?if $(var.Scope) = perUser ?>
-          <RemoveFolder Id="RemoveInstallFolder" Directory="InstallFolder" On="uninstall" />
-          <RemoveFolder Id="RemovePublisherFolder" Directory="PublisherFolder" On="uninstall" />
-          <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
-        <?endif ?>
+        <RemoveFolder Id="RemoveInstallFolder" Directory="InstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemovePublisherFolder" Directory="PublisherFolder" On="uninstall" />
+      </Component>
+      <!-- NeverOverwrite checks the key path during costing and needs a concrete registry hive. -->
+      <Component Id="UserInstallationId" Guid="{B67C5309-ACD6-451F-84BB-255A42912BDE}"
+                 Bitness="always64" NeverOverwrite="yes" Permanent="yes"
+                 Condition='NOT (ALLUSERS = "1" OR (ALLUSERS = "2" AND NOT (MSIINSTALLPERUSER = "1")))'>
+        <RegistryValue Root="HKCU" Key="Software\Długosz\Updater"
+                       Type="string" Value="[InstallationId]" KeyPath="yes" />
+      </Component>
+      <Component Id="MachineInstallationId" Guid="{934C76D2-961F-4F10-AC5F-009B03F4F2F2}"
+                 Bitness="always64" NeverOverwrite="yes" Permanent="yes"
+                 Condition='ALLUSERS = "1" OR (ALLUSERS = "2" AND NOT (MSIINSTALLPERUSER = "1"))'>
+        <RegistryValue Root="HKLM" Key="Software\Długosz\Updater"
+                       Type="string" Value="[InstallationId]" KeyPath="yes" />
       </Component>
     </DirectoryRef>
 
     <Feature Id="SharedUpdater" Title="Shared Updater Client">
       <ComponentRef Id="UpdaterClient" />
+      <ComponentRef Id="UserInstallationId" />
+      <ComponentRef Id="MachineInstallationId" />
     </Feature>
   </Package>
 </Wix>
