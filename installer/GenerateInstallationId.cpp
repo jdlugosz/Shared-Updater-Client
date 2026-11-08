@@ -6,6 +6,41 @@
 
 #include <cstddef>
 
+namespace {
+
+LSTATUS InstallationIdStatus(HKEY hive)
+{
+    DWORD size = 0;
+    return RegGetValueW(hive, L"Software\\D\u0142ugosz\\Updater", nullptr,
+                        RRF_RT_ANY | RRF_SUBKEY_WOW6464KEY, nullptr, nullptr, &size);
+}
+
+bool MissingInstallationId(LSTATUS status)
+{
+    return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+}
+
+}
+
+extern "C" __declspec(dllexport) UINT __stdcall SuppressUserInstallationId(MSIHANDLE install)
+{
+    const auto machine = InstallationIdStatus(HKEY_LOCAL_MACHINE);
+    if (MissingInstallationId(machine)) {
+        return ERROR_SUCCESS;
+    }
+    if (machine != ERROR_SUCCESS) {
+        return ERROR_INSTALL_FAILURE;
+    }
+
+    // A repair can keep a previously installed component enabled after costing.
+    // Suppress a new user value and leave any existing user value untouched.
+    const auto user = InstallationIdStatus(HKEY_CURRENT_USER);
+    if (MissingInstallationId(user)) {
+        return MsiSetComponentStateW(install, L"UserInstallationId", INSTALLSTATE_ABSENT);
+    }
+    return user == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
+
 extern "C" __declspec(dllexport) UINT __stdcall GenerateInstallationId(MSIHANDLE install)
 {
     unsigned char bytes[16];

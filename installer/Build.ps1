@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string] $Version = '1.0.4',
+    [string] $Version = '1.0.5',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',
@@ -67,7 +67,7 @@ try {
         throw 'Visual Studio C++ Build Tools with x64 support are required.'
     }
     $identityDll = Join-Path $nativeDir 'GenerateInstallationId.dll'
-    $compile = 'call "{0}" && cl /nologo /W4 /WX /O2 /MT /LD /std:c++17 /Fo{1}\GenerateInstallationId.obj /Fe{2} GenerateInstallationId.cpp bcrypt.lib msi.lib' -f
+    $compile = 'call "{0}" && cl /nologo /W4 /WX /O2 /MT /LD /std:c++17 /Fo{1}\GenerateInstallationId.obj /Fe{2} GenerateInstallationId.cpp bcrypt.lib msi.lib advapi32.lib' -f
         $vcvars, $nativeDir, $identityDll
     Invoke-BuildTool $env:ComSpec @('/d', '/c', $compile)
     $scopeDll = Join-Path $nativeDir 'DetectSetupScope.dll'

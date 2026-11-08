@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
+using Microsoft.Win32;
 using SharedUpdater;
 
 var cases = new (string Name, Func<Task> Run)[]
@@ -17,6 +18,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
     ("Installation IDs preserve tagged and externally assigned UUIDs", CheckInstallationIdsAsync),
+    ("The machine installation ID takes precedence over the user ID", () => RunSync(CheckInstallationIdPrecedence)),
     ("HTTP response size and content type bounds", RejectInvalidHttpAsync),
     ("Verified download preserves Windows Internet origin", VerifyDownloadAsync),
     ("Unverified downloads leave no files", RejectInvalidDownloadsAsync),
@@ -232,6 +234,36 @@ static async Task CheckInstallationIdsAsync()
         return Response(new StringContent(FeedFixture(), Encoding.UTF8, "application/atom+xml"));
     }));
     await transport.CheckAsync(new Uri("https://updates.example.invalid"), taggedId, "launcher", CancellationToken.None);
+}
+
+static void CheckInstallationIdPrecedence()
+{
+    var machineId = Guid.Parse("00000001-7e86-8c4a-9bda-2e77c8dba963");
+    var userId = Guid.Parse("00000002-7e86-8c4a-9bda-2e77c8dba963");
+    string testKey = $@"Software\SharedUpdater.Tests.{Guid.NewGuid():N}";
+    using var registry = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+    try
+    {
+        using var fixture = registry.CreateSubKey(testKey, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+        using var machine = fixture.CreateSubKey("machine", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+        using var user = fixture.CreateSubKey("user", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+        Require(WindowsSettings.ReadInstallationId(machine, user) == Guid.Empty, "Two absent IDs are anonymous.");
+        user.SetValue("", userId.ToString("D"), RegistryValueKind.String);
+        Require(WindowsSettings.ReadInstallationId(machine, user) == userId, "An absent machine ID uses the per-user ID.");
+        machine.SetValue("", machineId.ToString("D"), RegistryValueKind.String);
+        Require(WindowsSettings.ReadInstallationId(machine, user) == machineId, "A machine ID takes precedence over a user ID.");
+        machine.SetValue("", Guid.Empty.ToString("D"), RegistryValueKind.String);
+        Require(WindowsSettings.ReadInstallationId(machine, user) == Guid.Empty, "An explicit machine Nil ID is authoritative.");
+        user.SetValue("", 42, RegistryValueKind.DWord);
+        Require(WindowsSettings.ReadInstallationId(machine, user) == Guid.Empty, "A machine ID also bypasses a malformed user value.");
+        user.SetValue("", userId.ToString("D"), RegistryValueKind.String);
+        machine.SetValue("", "invalid", RegistryValueKind.String);
+        Throws<InvalidDataException>(() => WindowsSettings.ReadInstallationId(machine, user));
+    }
+    finally
+    {
+        registry.DeleteSubKeyTree(testKey, throwOnMissingSubKey: false);
+    }
 }
 
 static async Task RejectInvalidHttpAsync()

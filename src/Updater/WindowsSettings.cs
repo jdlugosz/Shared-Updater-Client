@@ -7,7 +7,6 @@ internal enum InstallScope { User, Machine }
 internal sealed record SuiteRegistration(string Package, string Version, string Build);
 
 internal sealed record SuiteSettings(
-    InstallScope Scope,
     Uri Endpoint,
     uint CadenceDays,
     string Track,
@@ -25,14 +24,9 @@ internal static class WindowsSettings
     public static SuiteSettings Read(string suite, InstallScope? explicitScope = null)
     {
         suite = CanonicalSuite(suite);
-        var scope = explicitScope ?? InstallScope.User;
-        var registration = ReadRegistration(scope, suite);
+        var registration = ReadRegistration(explicitScope ?? InstallScope.User, suite);
         if (registration is null && explicitScope is null)
-        {
             registration = ReadRegistration(InstallScope.Machine, suite);
-            if (registration is not null)
-                scope = InstallScope.Machine;
-        }
 
         using var user = OpenUpdaterKey(InstallScope.User);
         using var state = user?.OpenSubKey(suite);
@@ -41,11 +35,11 @@ internal static class WindowsSettings
         string track = ReadText(state, "Track") ?? ReadText(user, "Track") ?? "current";
         if (!Protocol.IsIdentifier(track))
             throw new InvalidDataException("The Track setting must be a canonical track identifier.");
-        return new SuiteSettings(scope, ReadEndpoint(url), cadence, track,
+        return new SuiteSettings(ReadEndpoint(url), cadence, track,
             ReadDword(state, LastSuccessValue), ReadRetryAfter(state), registration);
     }
 
-    public static Guid GetInstallationId(InstallScope scope)
+    public static Guid GetInstallationId()
     {
         using var user = OpenUpdaterKey(InstallScope.User);
         uint anonymous = ReadDword(user, "Anonymous") ?? 0;
@@ -54,9 +48,12 @@ internal static class WindowsSettings
         if (anonymous != 0)
             throw new InvalidDataException("The Anonymous setting must be 0 or 1.");
 
-        using var machine = scope == InstallScope.Machine ? OpenUpdaterKey(InstallScope.Machine) : null;
-        return ParseInstallationId(ReadText(scope == InstallScope.Machine ? machine : user, null));
+        using var machine = OpenUpdaterKey(InstallScope.Machine);
+        return ReadInstallationId(machine, user);
     }
+
+    internal static Guid ReadInstallationId(RegistryKey? machine, RegistryKey? user) =>
+        ParseInstallationId(ReadText(machine, null) ?? ReadText(user, null));
 
     internal static Guid ParseInstallationId(string? text)
     {

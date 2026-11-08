@@ -15,11 +15,13 @@ Read the 64-bit registry view. Use the stable ASCII suite ID in lowercase for su
 | Registry location | Values |
 | --- | --- |
 | `HKLM\Software\Długosz\Updater` | Unnamed `REG_SZ` value for the machine-wide UUID |
-| `HKCU\Software\Długosz\Updater` | Unnamed `REG_SZ` value for the per-user UUID, global preferences, and `Anonymous` as a DWORD |
+| `HKCU\Software\Długosz\Updater` | Unnamed `REG_SZ` value for the fallback per-user UUID, global preferences, and `Anonymous` as a DWORD |
 | `HKCU\Software\Długosz\Updater\<suite>` | Suite preferences, `LastSuccessfulAutomaticCheckDay` as a DWORD, `AutomaticRetryAfterUtc` as a QWORD, and `KnownTracks` as `REG_MULTI_SZ` |
 | `HKCU` or `HKLM\Software\Długosz\Updater\Suites\<suite>` | Installed `Package`, `Version`, and `Build` as strings |
 
-Shared Updater setup creates a random UUIDv4 as the unnamed value in the selected installation scope when that value is absent. The All users installation writes HKLM as part of its elevated MSI transaction. Existing IDs, including an explicit Nil UUID, survive repair, upgrades, and uninstall. Suite installers register their installed package, version, and build. The helper reads the ID from the hive of the selected copy. A suite-only invocation prefers a per-user registration and then a machine registration. If both copies exist, the caller can pass `--scope user` or `--scope machine`. Without registration, the helper defaults to the per-user scope and has no installed version to compare. A missing ID or a stored Nil UUID produces a Nil request. `Anonymous=1` in HKCU selects Nil for either scope.
+Shared Updater setup generates a random UUIDv4 when it needs an ID. **All users** provisions the machine ID in HKLM as part of the elevated MSI transaction. **Just me** provisions an HKCU ID only when neither hive already has an ID. Existing IDs, including an explicit Nil UUID, survive repair, upgrades, and uninstall. The helper uses the HKLM ID if present and otherwise reads HKCU. With neither value present, it sends Nil. `Anonymous=1` in HKCU selects Nil for either scope.
+
+Suite installers register their installed package, version, and build. A suite-only invocation prefers a per-user registration and then a machine registration. The caller can pass `--scope user` or `--scope machine` to select the suite registration. The installed version is unknown when registration is absent.
 
 Resolve each preference independently from suite, user-wide, then built-in values.
 

@@ -46,7 +46,7 @@ internal static class Program
         AtomFeed feed;
         try
         {
-            var installationId = WindowsSettings.GetInstallationId(settings.Scope);
+            var installationId = WindowsSettings.GetInstallationId();
             feed = transport.CheckAsync(settings.Endpoint, installationId, suite, CancellationToken.None)
                 .GetAwaiter().GetResult();
         }

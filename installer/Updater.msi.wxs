@@ -23,9 +23,12 @@
 
     <Property Id="InstallationId" Hidden="yes" />
     <Binary Id="IdentityAction" SourceFile="$(var.IdentityActionPath)" />
+    <CustomAction Id="SuppressUserInstallationId" BinaryRef="IdentityAction"
+                  DllEntry="SuppressUserInstallationId" Execute="immediate" Return="check" />
     <CustomAction Id="GenerateInstallationId" BinaryRef="IdentityAction"
                   DllEntry="GenerateInstallationId" Execute="immediate" Return="check" />
     <InstallExecuteSequence>
+      <Custom Action="SuppressUserInstallationId" Before="InstallValidate" Condition="$UserInstallationId = 3" />
       <Custom Action="GenerateInstallationId" After="InstallValidate" Condition='NOT (REMOVE~="ALL")' />
     </InstallExecuteSequence>
 
