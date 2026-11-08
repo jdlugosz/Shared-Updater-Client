@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -10,6 +11,9 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Atom fixture and optional extensions", () => RunSync(ReadFeed)),
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
+    ("Known tracks describe the primary package in the manual feed", () => RunSync(CollectTracks)),
+    ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
+    ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
     ("HTTP response size and content type bounds", RejectInvalidHttpAsync),
@@ -123,6 +127,62 @@ static void CheckCadence()
     Require(UpdatePolicy.IsDue(30, today + 1, null, now), "A future stored day can recover after clock rollback.");
     Require(!UpdatePolicy.IsDue(30, null, now.AddMinutes(5), now), "Retry backoff delays a due check.");
     Require(UpdatePolicy.IsDue(30, null, now.AddMinutes(-1), now), "An expired retry permits a due check.");
+}
+
+static void CollectTracks()
+{
+    var feed = Parse(FeedFixture());
+    var primary = feed.Artifacts.Single();
+    var beta = primary with { Platform = "windows-arm64", Tracks = ["current", "beta", "fix-theme"] };
+    var companion = primary with { Package = "helper", Tracks = ["helper-only"] };
+    feed = feed with { Artifacts = [primary, beta, companion] };
+
+    Require(UpdatePolicy.KnownTracks(feed, null).SequenceEqual(["beta", "current", "fix-theme"]),
+        "The suite's same-name package is the fallback before registration.");
+    Require(UpdatePolicy.KnownTracks(feed, new SuiteRegistration("helper", "1.0", "installed"))
+        .SequenceEqual(["helper-only"]), "Suite registration takes precedence.");
+    Require(UpdatePolicy.KnownTracks(feed with { Artifacts = [] }, null).Length == 0,
+        "An empty feed clears the track snapshot.");
+}
+
+static void CheckArguments()
+{
+    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--check", "--scope", "machine", "--anchor", "123", "456"],
+        out var suite, out var manual, out var scope, out var anchor) && suite == "launcher" && manual &&
+        scope == InstallScope.Machine && anchor == new BrowserAnchor(123, 456), "Manual anchor and scope.");
+    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--scope", "user"],
+        out _, out manual, out scope, out anchor) && !manual && scope == InstallScope.User && anchor is null,
+        "Automatic invocation remains compatible.");
+    foreach (var args in new string[][] {
+        ["Launcher", "--anchor", "123", "456"],
+        ["Launcher", "--check", "--anchor", "123"],
+        ["Launcher", "--check", "--anchor", "0", "456"],
+        ["Launcher", "--check", "--anchor", "123", "0"],
+        ["Launcher", "--check", "--anchor", "123", "456", "--anchor", "1", "2"],
+    })
+    {
+        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _), "Invalid anchor arguments.");
+    }
+}
+
+static void CheckPlacement()
+{
+    var owner = new Rectangle(620, 260, 680, 450);
+    var area = new Rectangle(0, 0, 1920, 1040);
+    var preferred = new Size(860, 480);
+    var minimum = new Size(360, 220);
+    var right = BrowserPlacement.AdjacentBounds(owner, area, preferred, minimum, 8);
+    Require(right == new Rectangle(1308, 260, 612, 480), "Shrink the browser to the adjacent right space.");
+
+    var left = BrowserPlacement.AdjacentBounds(new Rectangle(1100, 260, 680, 450), area, preferred, minimum, 8);
+    Require(left == new Rectangle(232, 260, 860, 480), "Use the left side when it fits better.");
+
+    var upperScreen = new Rectangle(-1100, -1000, 1100, 1000);
+    var upperOwner = new Rectangle(-950, -900, 800, 480);
+    var below = BrowserPlacement.AdjacentBounds(upperOwner, upperScreen, preferred, minimum, 8);
+    Require(below == new Rectangle(-950, -412, 860, 412), "Fit below About on a monitor with negative coordinates.");
+    Require(BrowserPlacement.AdjacentBounds(new Rectangle(20, 10, 810, 460),
+        new Rectangle(0, 0, 850, 500), preferred, minimum, 8) is null, "Report when a screen has no adjacent space.");
 }
 
 static async Task CheckTransportAsync()

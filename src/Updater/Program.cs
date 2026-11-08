@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security;
 
 namespace SharedUpdater;
@@ -7,15 +8,16 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (!TryReadArguments(args, out var suite, out var manual, out var scope))
+        if (!TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor))
         {
-            MessageBox.Show("Usage: Updater.exe <suite> [--check] [--scope user|machine]", "Shared Updater");
+            MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]",
+                "Shared Updater");
             return 2;
         }
 
         try
         {
-            return Run(suite, manual, scope);
+            return Run(suite, manual, scope, anchor);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException)
         {
@@ -25,7 +27,7 @@ internal static class Program
         }
     }
 
-    private static int Run(string suite, bool manual, InstallScope? scope)
+    private static int Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor)
     {
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
@@ -36,8 +38,8 @@ internal static class Program
         }
 
         var settings = WindowsSettings.Read(suite, scope);
-        if (!manual && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulCheckDay,
-                settings.RetryAfterUtc, DateTimeOffset.UtcNow))
+        if (!manual && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
+                settings.AutomaticRetryAfterUtc, DateTimeOffset.UtcNow))
             return 0;
 
         using var transport = new UpdateTransport();
@@ -50,31 +52,39 @@ internal static class Program
         }
         catch (UpdateException failure)
         {
-            var now = DateTimeOffset.UtcNow;
-            var retry = now.AddMinutes(Random.Shared.Next(15, 31));
-            if (failure.RetryAfter is DateTimeOffset requested && requested > retry)
-            {
-                var latest = now.AddDays(1);
-                retry = requested < latest ? requested : latest;
-            }
-            WindowsSettings.RecordRetry(suite, retry);
             if (manual)
                 ShowError(failure.Message);
+            else
+                WindowsSettings.RecordAutomaticRetry(suite, RetryTime(failure, DateTimeOffset.UtcNow));
             return 1;
         }
 
-        WindowsSettings.RecordSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
+        if (manual)
+            WindowsSettings.RecordKnownTracks(suite, UpdatePolicy.KnownTracks(feed, settings.Registration));
+        else
+            WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         var upgrade = UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track);
         if (manual || upgrade is not null)
-            PackageBrowser.Show(feed, upgrade, transport);
+            PackageBrowser.Show(feed, upgrade, transport, anchor, manual ? settings.Track : null);
         return 0;
     }
 
-    private static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope)
+    private static DateTimeOffset RetryTime(UpdateException failure, DateTimeOffset now)
+    {
+        var retry = now.AddMinutes(Random.Shared.Next(15, 31));
+        if (failure.RetryAfter is not DateTimeOffset requested || requested <= retry)
+            return retry;
+        var latest = now.AddDays(1);
+        return requested < latest ? requested : latest;
+    }
+
+    internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
+        out BrowserAnchor? anchor)
     {
         suite = args.Length == 0 ? "" : args[0].ToLowerInvariant();
         manual = false;
         scope = null;
+        anchor = null;
         if (!Protocol.IsIdentifier(suite, suite: true) ||
             args[0].Any(character => character > 127))
             return false;
@@ -96,13 +106,23 @@ internal static class Program
                 if (scope is null)
                     return false;
             }
+            else if (args[index] == "--anchor" && anchor is null && args.Length - index >= 3)
+            {
+                if (!nuint.TryParse(args[index + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var window) ||
+                    window == 0 ||
+                    !uint.TryParse(args[index + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ||
+                    pid == 0)
+                    return false;
+                anchor = new BrowserAnchor(unchecked((nint)window), pid);
+                index += 2;
+            }
             else
             {
                 return false;
             }
         }
 
-        return true;
+        return anchor is null || manual;
     }
 
     private static void ShowError(string message) =>

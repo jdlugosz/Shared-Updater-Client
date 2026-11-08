@@ -26,18 +26,24 @@ internal sealed class PackageBrowser : Form
     private CancellationTokenSource? transfer;
     private bool closeAfterDownload;
 
-    internal static void Show(AtomFeed feed, Artifact? upgrade, UpdateTransport transport)
+    internal static void Show(AtomFeed feed, Artifact? upgrade, UpdateTransport transport,
+        BrowserAnchor? anchor = null, string? track = null)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var browser = new PackageBrowser(feed, upgrade, transport);
+        using var browser = new PackageBrowser(feed, upgrade, transport, track);
+        if (anchor is BrowserAnchor about)
+        {
+            BrowserPlacement.Attach(browser, about);
+            browser.Load += (_, _) => browser.FitTitleColumn();
+        }
         using var emphasis = upgrade is null ? null : new Font(browser.packages.Font, FontStyle.Bold);
         browser.AddPackages(feed, upgrade, emphasis);
         Application.Run(browser);
     }
 
-    private PackageBrowser(AtomFeed feed, Artifact? upgrade, UpdateTransport transport)
+    private PackageBrowser(AtomFeed feed, Artifact? upgrade, UpdateTransport transport, string? track)
     {
         this.transport = transport;
         Text = $"Updates for {feed.Suite}";
@@ -57,17 +63,25 @@ internal sealed class PackageBrowser : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false
+            WrapContents = true
         };
         actions.Controls.AddRange([information, download, cancel]);
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(10) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = track is null ? 3 : 4,
+            Padding = new Padding(10) };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var row = 0;
+        if (track is not null)
+        {
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(new Label { Text = $"Following track {track}", AutoSize = true, UseMnemonic = false }, 0, row++);
+        }
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        layout.Controls.Add(packages, 0, 0);
-        layout.Controls.Add(actions, 0, 1);
-        layout.Controls.Add(status, 0, 2);
+        layout.Controls.Add(packages, 0, row++);
+        layout.Controls.Add(actions, 0, row++);
+        layout.Controls.Add(status, 0, row);
         Controls.Add(layout);
 
         status.Text = feed.Artifacts.Count == 0 ? "No packages are available." :
@@ -82,6 +96,15 @@ internal sealed class PackageBrowser : Form
 
     private Artifact? SelectedArtifact =>
         packages.SelectedItems.Count == 1 ? (Artifact?)packages.SelectedItems[0].Tag : null;
+
+    private void FitTitleColumn()
+    {
+        var title = packages.Columns[0];
+        var version = packages.Columns[1];
+        var available = packages.ClientSize.Width - version.Width - packages.DeviceDpi / 5;
+        if (available >= packages.DeviceDpi && available < title.Width)
+            title.Width = available;
+    }
 
     private void AddPackages(AtomFeed feed, Artifact? upgrade, Font? emphasis)
     {

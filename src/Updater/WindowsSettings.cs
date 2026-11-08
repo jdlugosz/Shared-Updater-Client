@@ -11,15 +11,15 @@ internal sealed record SuiteSettings(
     Uri Endpoint,
     uint CadenceDays,
     string Track,
-    uint? LastSuccessfulCheckDay,
-    DateTimeOffset? RetryAfterUtc,
+    uint? LastSuccessfulAutomaticCheckDay,
+    DateTimeOffset? AutomaticRetryAfterUtc,
     SuiteRegistration? Registration);
 
 internal static class WindowsSettings
 {
     private const string UpdaterKey = @"Software\Długosz\Updater";
-    private const string LastSuccessValue = "LastSuccessfulCheckDay";
-    private const string RetryAfterValue = "RetryAfterUtc";
+    private const string LastSuccessValue = "LastSuccessfulAutomaticCheckDay";
+    private const string RetryAfterValue = "AutomaticRetryAfterUtc";
     private static readonly Uri DefaultEndpoint = new("https://updates.dlugosz.enterprises/");
 
     public static SuiteSettings Read(string suite, InstallScope? explicitScope = null)
@@ -67,17 +67,23 @@ internal static class WindowsSettings
         throw new InvalidDataException("The configured installation ID is invalid.");
     }
 
-    public static void RecordSuccess(string suite, uint day)
+    public static void RecordAutomaticSuccess(string suite, uint day)
     {
         using var state = CreateStateKey(suite);
         state.SetValue(LastSuccessValue, unchecked((int)day), RegistryValueKind.DWord);
         state.DeleteValue(RetryAfterValue, throwOnMissingValue: false);
     }
 
-    public static void RecordRetry(string suite, DateTimeOffset when)
+    public static void RecordAutomaticRetry(string suite, DateTimeOffset when)
     {
         using var state = CreateStateKey(suite);
         state.SetValue(RetryAfterValue, when.ToFileTime(), RegistryValueKind.QWord);
+    }
+
+    public static void RecordKnownTracks(string suite, string[] tracks)
+    {
+        using var state = CreateStateKey(suite);
+        state.SetValue("KnownTracks", tracks, RegistryValueKind.MultiString);
     }
 
     public static IDisposable? TryAcquire(string suite)

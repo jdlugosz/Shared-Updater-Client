@@ -25,6 +25,16 @@ internal static class UpdatePolicy
         _ => "any",
     };
 
+    internal static string[] KnownTracks(AtomFeed feed, SuiteRegistration? installed)
+    {
+        var package = installed?.Package ?? feed.Suite;
+        return feed.Artifacts.Where(artifact => artifact.Package == package)
+            .SelectMany(artifact => artifact.Tracks)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
     internal static Artifact? FindUpgrade(AtomFeed feed, SuiteRegistration? installed, string platform, string track)
     {
         if (installed is null || !TryReadNumericVersion(installed.Version, out var installedVersion))

@@ -13,7 +13,7 @@ The standalone MSI is available for direct installation or deployment to machine
 
 The installer writes `ExecutablePath` and `Version` to `Software\Długosz\Updater\Client` in the 64-bit view of the matching hive. It creates the shared UUIDv4 as the unnamed `REG_SZ` value at `Software\Długosz\Updater` when absent. Uninstall removes the discovery values and preserves the shared ID. An existing ID, including a Nil UUID, survives repair and upgrade.
 
-Setup 1.0.1 can upgrade the 1.0.0 Just me test installation and fill in its missing ID. For a 1.0.0 All users test installation, uninstall the old setup from Installed Apps before choosing All users in 1.0.1.
+Setup can upgrade the 1.0.0 Just me test installation and fill in its missing ID. For a 1.0.0 All users test installation, uninstall the old setup from Installed Apps before choosing All users in the current Setup.
 
 ## Build
 
