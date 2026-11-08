@@ -72,8 +72,12 @@ internal static class LauncherInstaller
 
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             await ExtractFileAsync(entry, destination, buffer, cancellationToken).ConfigureAwait(false);
-            await File.WriteAllTextAsync(destination + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n",
-                cancellationToken).ConfigureAwait(false);
+            // The caller has authenticated the whole ZIP before staging this private entry point.
+            if (name != EntryPoint)
+            {
+                await File.WriteAllTextAsync(destination + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n",
+                    cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 

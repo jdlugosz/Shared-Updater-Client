@@ -49,7 +49,7 @@ The feed and enclosure use normal TLS server authentication. A configured mirror
 
 ## Installing packages
 
-Offer **Download** for every artifact the client can verify. Offer **Install** for the supported Launcher installer ZIP when the build has a publisher certificate configured. On **Install**, verify the published size and digest and authenticate the entire ZIP with the publisher's detached RSA PKCS#1 SHA-256 signature at the enclosure path plus `.sig`. Unpack into a fresh staging directory with path and size checks, preserve Windows download-origin information, and open the root `Install.cmd`. Launcher Setup owns application shutdown, elevation, file replacement, and restart. Source, examples, documentation, and other related material remain save-only downloads. [Safe archive extraction](https://learn.microsoft.com/en-us/dotnet/standard/io/zip-tar-best-practices)
+Offer **Download** for every artifact the client can verify. Offer **Install** for the supported Launcher installer ZIP when the build has a publisher certificate configured. On **Install**, verify the published size and digest and authenticate the entire ZIP with the publisher's detached RSA PKCS#1 SHA-256 signature at the enclosure path plus `.sig`. Unpack into a fresh staging directory with path and size checks. Open the authenticated root `Install.cmd` without an Internet-zone marker on that private copy. Preserve the marker on the ZIP and the rest of the extracted payload. Launcher Setup owns application shutdown, elevation, file replacement, and restart. Source, examples, documentation, and other related material remain save-only downloads. [Safe archive extraction](https://learn.microsoft.com/en-us/dotnet/standard/io/zip-tar-best-practices)
 
 ## Proposed recovery
 

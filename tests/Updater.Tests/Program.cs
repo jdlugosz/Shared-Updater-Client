@@ -349,8 +349,9 @@ static async Task VerifyInstallerArchiveAsync()
     {
         await LauncherInstaller.ExtractAsync(input, artifact, folder.FullName, CancellationToken.None);
         Require(File.Exists(Path.Combine(folder.FullName, setupScript)), "Setup's versioned sibling tree was extracted.");
-        Require(File.ReadAllText(Path.Combine(folder.FullName, "Install.cmd:Zone.Identifier")).Contains("ZoneId=3", StringComparison.Ordinal),
-            "The extracted installer retains Internet-origin metadata.");
+        Throws<FileNotFoundException>(() => File.ReadAllText(Path.Combine(folder.FullName, "Install.cmd:Zone.Identifier")));
+        Require(File.ReadAllText(Path.Combine(folder.FullName, setupScript + ":Zone.Identifier")).Contains("ZoneId=3", StringComparison.Ordinal),
+            "Other extracted files retain Internet-origin metadata.");
     }
     finally
     {
