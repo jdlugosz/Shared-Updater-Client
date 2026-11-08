@@ -1,0 +1,139 @@
+using System.Diagnostics;
+using System.IO.Compression;
+
+namespace SharedUpdater;
+
+internal static class LauncherInstaller
+{
+    private const string EntryPoint = "Install.cmd";
+    private const int MaximumArchiveBytes = 64 * 1024 * 1024;
+    private const int MaximumExpandedBytes = 256 * 1024 * 1024;
+    private const int MaximumEntries = 1024;
+    private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
+
+    internal static bool Supports(string suite, Artifact artifact) =>
+        suite == "launcher" && artifact.Package == "launcher" && artifact.Kind == "installer" &&
+        artifact.Platform == "windows-x64" && UpdatePolicy.NativePlatform == "windows-x64" &&
+        artifact.Requirements.Count == 0 && artifact.Size is > 0 and <= MaximumArchiveBytes &&
+        artifact.DownloadUri.AbsolutePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+        SafeVersion(artifact.Version);
+
+    internal static async Task ExtractAsync(Stream verifiedArchive, Artifact artifact, string stagingDirectory,
+        CancellationToken cancellationToken)
+    {
+        if (!SafeVersion(artifact.Version) || !verifiedArchive.CanSeek ||
+            verifiedArchive.Length is <= 0 or > MaximumArchiveBytes)
+            throw new InvalidDataException("The Launcher package is not a supported ZIP archive.");
+
+        var staging = new DirectoryInfo(stagingDirectory);
+        if (!staging.Exists || (staging.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            staging.EnumerateFileSystemInfos().Any())
+            throw new IOException("Launcher Setup requires an empty staging folder.");
+
+        using var archive = new ZipArchive(verifiedArchive, ZipArchiveMode.Read, leaveOpen: true);
+        if (archive.Entries.Count > MaximumEntries)
+            throw new InvalidDataException("The Launcher package contains too many entries.");
+
+        string package = $"Launcher-R{artifact.Version}-windows-x64";
+        string prefix = package + "/";
+        var files = new Dictionary<string, (ZipArchiveEntry Entry, bool Directory)>(StringComparer.OrdinalIgnoreCase);
+        long remaining = MaximumExpandedBytes;
+        foreach (var entry in archive.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bool directory = entry.FullName.EndsWith('/');
+            string name = directory ? entry.FullName[..^1] : entry.FullName;
+            bool expected = name.StartsWith(prefix, StringComparison.Ordinal) ||
+                (directory ? name == package : name is EntryPoint or "Portable.txt");
+            if (!expected || name.Split('/').Any(part => !SafePathComponent(part)) ||
+                !RegularEntry(entry, directory) || !files.TryAdd(name, (entry, directory)))
+                throw new InvalidDataException("The Launcher package contains an invalid or duplicate entry.");
+
+            if (entry.Length < 0 || entry.Length > remaining)
+                throw new InvalidDataException("The expanded Launcher package exceeds its size limit.");
+            remaining -= entry.Length;
+        }
+
+        if (!files.ContainsKey(EntryPoint) || !files.ContainsKey("Portable.txt") ||
+            !files.TryGetValue(prefix + "Install.ps1", out var setup) || setup.Directory ||
+            setup.Entry.FullName != prefix + "Install.ps1")
+            throw new InvalidDataException("The Launcher package is missing its setup files.");
+
+        var buffer = new byte[64 * 1024];
+        foreach (var (name, (entry, directory)) in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string destination = Path.Combine(staging.FullName, name.Replace('/', Path.DirectorySeparatorChar));
+            if (directory)
+            {
+                Directory.CreateDirectory(destination);
+                continue;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            await ExtractFileAsync(entry, destination, buffer, cancellationToken).ConfigureAwait(false);
+            await File.WriteAllTextAsync(destination + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n",
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task RunAsync(string stagingDirectory, IntPtr owner)
+    {
+        var start = new ProcessStartInfo(Path.Combine(stagingDirectory, EntryPoint))
+        {
+            UseShellExecute = true,
+            WorkingDirectory = stagingDirectory,
+            ErrorDialog = true,
+            ErrorDialogParentHandle = owner
+        };
+        using var setup = Process.Start(start) ?? throw new UpdateException("Windows did not start Launcher Setup.");
+        await setup.WaitForExitAsync().ConfigureAwait(false);
+        if (setup.ExitCode != 0)
+            throw new UpdateException($"Launcher Setup exited with code {setup.ExitCode}.");
+    }
+
+    private static async Task ExtractFileAsync(ZipArchiveEntry entry, string destination, byte[] buffer,
+        CancellationToken cancellationToken)
+    {
+        using var input = entry.Open();
+        await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            buffer.Length, FileOptions.Asynchronous);
+        long remaining = entry.Length;
+        while (true)
+        {
+            int count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (count == 0)
+                break;
+            if (count > remaining)
+                throw new InvalidDataException("A Launcher package file exceeds its declared size.");
+            remaining -= count;
+            await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+        }
+        if (remaining != 0)
+            throw new InvalidDataException("A Launcher package file is incomplete.");
+    }
+
+    private static bool SafeVersion(string text) =>
+        text.Length <= 23 && text.All(character => char.IsAsciiDigit(character) || character == '.') &&
+        Version.TryParse(text, out var version) && version.Major <= ushort.MaxValue &&
+        version.Minor <= ushort.MaxValue && version.Build <= ushort.MaxValue && version.Revision <= ushort.MaxValue;
+
+    private static bool SafePathComponent(string name)
+    {
+        if (name.Length == 0 || name[^1] is '.' or ' ' || name.IndexOfAny(InvalidNameCharacters) >= 0)
+            return false;
+        string device = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
+        return device is not ("CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" or "CLOCK$") &&
+            !(device.Length == 4 && (device.StartsWith("COM", StringComparison.Ordinal) ||
+                device.StartsWith("LPT", StringComparison.Ordinal)) && "0123456789¹²³".Contains(device[3]));
+    }
+
+    private static bool RegularEntry(ZipArchiveEntry entry, bool directory)
+    {
+        if ((entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
+            return false;
+        // Unix ZIP producers encode the entry type in the high bits.
+        int type = (entry.ExternalAttributes >> 16) & 0xf000;
+        return directory ? entry.Length == 0 && type is 0 or 0x4000 : type is 0 or 0x8000;
+    }
+}

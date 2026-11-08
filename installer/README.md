@@ -75,6 +75,8 @@ The signed build verifies trust and timestamp on all three signatures. It puts t
 
 For prerelease testing, use the separate self-signed development certificate with `-SignArtifact`. Keep the development Setup in a `*-prerelease` download directory and its URL and certificate pin in a development-only Launcher build. Testers verify the public certificate's fingerprint with the release operator and explicitly trust it in their own Windows test account. Keep the formal release credential with the release operator and provide its signing command only for the formal release.
 
+Pass the public DER certificate as `-LauncherArchiveSigningCertificate` to enable **Install** for compatible Launcher ZIPs. The publisher signs each Launcher ZIP and serves the raw RSA PKCS#1 SHA-256 signature at the enclosure URL plus `.sig`. Keep the private signing key with the release operator. Builds without a Launcher publisher certificate offer the save-only download action.
+
 ## Clean VM check
 
 1. On a snapshot without the x64 .NET 10 Desktop Runtime, open the MSI directly and check for the runtime requirement message.

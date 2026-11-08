@@ -8,6 +8,7 @@ namespace SharedUpdater;
 internal sealed class PackageBrowser : Form
 {
     private readonly UpdateTransport transport;
+    private readonly string suite;
     private readonly ListView packages = new()
     {
         Dock = DockStyle.Fill,
@@ -21,10 +22,12 @@ internal sealed class PackageBrowser : Form
     };
     private readonly Button information = new() { Text = "Open &information page", AutoSize = true };
     private readonly Button download = new() { Text = "&Download…", AutoSize = true };
+    private readonly Button install = new() { Text = "&Install…", AutoSize = true };
     private readonly Button cancel = new() { Text = "&Cancel download", AutoSize = true, Enabled = false };
     private readonly Label status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
     private CancellationTokenSource? transfer;
-    private bool closeAfterDownload;
+    private bool closeAfterTransfer;
+    private bool setupRunning;
 
     internal static void Show(AtomFeed feed, Artifact? upgrade, UpdateTransport transport,
         BrowserAnchor? anchor = null, string? track = null)
@@ -46,6 +49,7 @@ internal sealed class PackageBrowser : Form
     private PackageBrowser(AtomFeed feed, Artifact? upgrade, UpdateTransport transport, string? track)
     {
         this.transport = transport;
+        suite = feed.Suite;
         Text = $"Updates for {feed.Suite}";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
@@ -65,7 +69,7 @@ internal sealed class PackageBrowser : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true
         };
-        actions.Controls.AddRange([information, download, cancel]);
+        actions.Controls.AddRange([information, download, install, cancel]);
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = track is null ? 3 : 4,
             Padding = new Padding(10) };
@@ -89,7 +93,8 @@ internal sealed class PackageBrowser : Form
             "Select a package to see its information page or download it.";
         packages.SelectedIndexChanged += (_, _) => UpdateButtons();
         information.Click += (_, _) => OpenInformationPage();
-        download.Click += async (_, _) => await DownloadSelectedAsync();
+        download.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: false);
+        install.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: true);
         cancel.Click += (_, _) => transfer?.Cancel();
         UpdateButtons();
     }
@@ -146,8 +151,13 @@ internal sealed class PackageBrowser : Form
         bool ready = transfer is null && SelectedArtifact is not null;
         information.Enabled = ready;
         download.Enabled = ready;
-        cancel.Enabled = transfer is not null;
+        bool canInstall = SelectedArtifact is { } artifact && CanInstall(artifact);
+        install.Visible = canInstall;
+        install.Enabled = ready && canInstall;
+        cancel.Enabled = transfer is not null && !setupRunning;
     }
+
+    private bool CanInstall(Artifact artifact) => LauncherArchiveSignature.Available && LauncherInstaller.Supports(suite, artifact);
 
     private void OpenInformationPage()
     {
@@ -163,11 +173,8 @@ internal sealed class PackageBrowser : Form
         }
     }
 
-    private async Task DownloadSelectedAsync()
+    private string? ChooseDownloadPath(Artifact artifact)
     {
-        if (transfer is not null || SelectedArtifact is not { } artifact)
-            return;
-
         using var dialog = new SaveFileDialog
         {
             Title = "Save verified download",
@@ -184,7 +191,17 @@ internal sealed class PackageBrowser : Form
             MessageBox.Show(dialog.FileName + " already exists. Choose a different filename.",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         };
-        if (dialog.ShowDialog(this) != DialogResult.OK)
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+    }
+
+    private async Task DownloadSelectedAsync(bool installAfterDownload)
+    {
+        if (transfer is not null || SelectedArtifact is not { } artifact ||
+            (installAfterDownload && !CanInstall(artifact)))
+            return;
+
+        var destination = installAfterDownload ? null : ChooseDownloadPath(artifact);
+        if (!installAfterDownload && destination is null)
             return;
 
         using var cancellation = new CancellationTokenSource();
@@ -194,8 +211,15 @@ internal sealed class PackageBrowser : Form
         status.Text = $"Downloading and verifying {artifact.Title}…";
         try
         {
-            await transport.DownloadAsync(artifact, dialog.FileName, cancellation.Token);
-            status.Text = $"Verified and saved {Path.GetFileName(dialog.FileName)}.";
+            if (destination is not null)
+            {
+                await transport.DownloadAsync(artifact, destination, cancellation.Token);
+                status.Text = $"Verified and saved {Path.GetFileName(destination)}.";
+            }
+            else
+            {
+                await InstallPackageAsync(artifact, cancellation.Token);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -205,9 +229,18 @@ internal sealed class PackageBrowser : Form
         {
             status.Text = error.Message;
         }
+        catch (InvalidDataException)
+        {
+            status.Text = "The installer archive couldn’t be opened safely.";
+        }
+        catch (Win32Exception error)
+        {
+            status.Text = error.NativeErrorCode == 1223 ? "Setup canceled." : "Windows couldn’t start Setup.";
+        }
         catch (IOException)
         {
-            status.Text = "The download couldn’t be saved. Check the destination and try again.";
+            status.Text = installAfterDownload ? "Couldn’t prepare Setup. Check the temporary folder and try again." :
+                "The download couldn’t be saved. Check the destination and try again.";
         }
         catch (UnauthorizedAccessException)
         {
@@ -216,9 +249,39 @@ internal sealed class PackageBrowser : Form
         finally
         {
             transfer = null;
+            setupRunning = false;
             UpdateButtons();
-            if (closeAfterDownload)
+            if (closeAfterTransfer)
                 Close();
+        }
+    }
+
+    private async Task InstallPackageAsync(Artifact artifact, CancellationToken cancellationToken)
+    {
+        var work = Directory.CreateTempSubdirectory("Dlugosz-Updater-Install-");
+        try
+        {
+            var archivePath = Path.Combine(work.FullName, "package.zip");
+            await transport.DownloadAsync(artifact, archivePath, cancellationToken);
+            status.Text = "Verifying the publisher and extracting Setup…";
+            var payload = work.CreateSubdirectory("payload");
+            using (var archive = File.Open(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken);
+                await LauncherInstaller.ExtractAsync(archive, artifact, payload.FullName, cancellationToken);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            setupRunning = true;
+            UpdateButtons();
+            status.Text = "Follow Launcher Setup to install the update.";
+            await LauncherInstaller.RunAsync(payload.FullName, Handle);
+            status.Text = "Launcher Setup closed.";
+        }
+        finally
+        {
+            try { work.Delete(recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -227,7 +290,7 @@ internal sealed class PackageBrowser : Form
         if (transfer is not null)
         {
             e.Cancel = true;
-            closeAfterDownload = true;
+            closeAfterTransfer = true;
             transfer.Cancel();
         }
         base.OnFormClosing(e);

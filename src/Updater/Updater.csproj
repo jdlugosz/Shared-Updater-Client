@@ -12,4 +12,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Updater.Tests" />
   </ItemGroup>
+  <ItemGroup Condition="'$(LauncherArchiveSigningCertificate)' != ''">
+    <EmbeddedResource Include="$(LauncherArchiveSigningCertificate)" LogicalName="SharedUpdater.LauncherArchiveSigner.cer" />
+  </ItemGroup>
 </Project>

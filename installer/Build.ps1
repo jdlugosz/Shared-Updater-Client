@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string] $Version = '1.0.5',
+    [string] $Version = '1.0.6',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',
@@ -9,13 +9,33 @@ param(
     [switch] $AcceptWixEula,
     [string] $BaFunctionsInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.wixstandardbootstrapperapplicationfunctionapi-7.0.1\lib\native\include",
     [string] $BootstrapperInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.bootstrapperapplicationapi-7.0.1\build\native\include",
-    [scriptblock] $SignArtifact
+    [scriptblock] $SignArtifact,
+    [string] $LauncherArchiveSigningCertificate
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $BaFunctionsInclude = (Resolve-Path -LiteralPath $BaFunctionsInclude).Path
 $BootstrapperInclude = (Resolve-Path -LiteralPath $BootstrapperInclude).Path
+if ($LauncherArchiveSigningCertificate) {
+    $LauncherArchiveSigningCertificate = (Resolve-Path -LiteralPath $LauncherArchiveSigningCertificate).Path
+    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($LauncherArchiveSigningCertificate) -ne 'Cert') {
+        throw 'Use the public DER certificate for Launcher archive verification.'
+    }
+    $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($LauncherArchiveSigningCertificate))
+    $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($LauncherArchiveSigningCertificate)
+    try {
+        if ($publisher.HasPrivateKey -or $encoded -ne [Convert]::ToBase64String($publisher.RawData)) {
+            throw 'Use a DER file containing only the public Launcher archive certificate.'
+        }
+        $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($publisher)
+        if (!$rsa) { throw 'The Launcher archive certificate must have an RSA public key.' }
+        $rsa.Dispose()
+    }
+    finally {
+        $publisher.Dispose()
+    }
+}
 
 function Invoke-BuildTool {
     param([string] $Tool, [string[]] $Arguments)
@@ -79,6 +99,9 @@ try {
         '--self-contained', 'false', '-o', $publishDir, "-p:Version=$Version")
     if ($NuGetConfig) {
         $publishArgs += "-p:RestoreConfigFile=$NuGetConfig"
+    }
+    if ($LauncherArchiveSigningCertificate) {
+        $publishArgs += "-p:LauncherArchiveSigningCertificate=$LauncherArchiveSigningCertificate"
     }
     Invoke-BuildTool $DotNet $publishArgs
 

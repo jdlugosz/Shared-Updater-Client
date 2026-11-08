@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -21,6 +22,8 @@ var cases = new (string Name, Func<Task> Run)[]
     ("The machine installation ID takes precedence over the user ID", () => RunSync(CheckInstallationIdPrecedence)),
     ("HTTP response size and content type bounds", RejectInvalidHttpAsync),
     ("Verified download preserves Windows Internet origin", VerifyDownloadAsync),
+    ("Install authenticates and extracts a Launcher ZIP", VerifyInstallerArchiveAsync),
+    ("Installer extraction rejects unsafe entries", RejectUnsafeInstallerArchiveAsync),
     ("Unverified downloads leave no files", RejectInvalidDownloadsAsync),
     ("Canceled download removes the partial file", CancelDownloadAsync),
     ("Downloads preserve an existing file", PreserveExistingFileAsync)
@@ -317,6 +320,88 @@ static async Task RejectInvalidDownloadsAsync()
         await ThrowsAsync<UpdateException>(() => wrongLength.DownloadAsync(artifact, target, CancellationToken.None));
         Require(!Directory.EnumerateFileSystemEntries(directory).Any(), "A mismatched length leaves no file.");
     });
+}
+
+static async Task VerifyInstallerArchiveAsync()
+{
+    const string setupScript = "Launcher-R1.1.0.20-windows-x64/Install.ps1";
+    var payload = InstallerZip("Install.cmd", "Portable.txt", setupScript);
+    var artifact = LauncherZipArtifact(payload);
+    Require(LauncherInstaller.Supports("launcher", artifact) == (UpdatePolicy.NativePlatform == "windows-x64"),
+        "Only a native Launcher installer is offered for installation.");
+    Require(!LauncherInstaller.Supports("other", artifact) &&
+        !LauncherInstaller.Supports("launcher", artifact with { Kind = "documentation" }),
+        "Other suites and related material remain downloads.");
+
+    using var key = RSA.Create(2048);
+    byte[] signature = key.SignHash(artifact.Sha256, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    using var transport = new UpdateTransport(new FakeHttpHandler((request, _) =>
+    {
+        Require(request.RequestUri?.AbsolutePath == "/downloads/Launcher.zip.sig", "Fetch the signature beside the archive.");
+        return Response(new ByteArrayContent(signature));
+    }));
+    using var input = new MemoryStream(payload);
+    await LauncherArchiveSignature.VerifyAsync(transport, artifact, input, key, CancellationToken.None);
+    Require(input.Position == 0, "Successful signature verification rewinds the pinned ZIP.");
+
+    var folder = Directory.CreateTempSubdirectory("updater-installer-test-");
+    try
+    {
+        await LauncherInstaller.ExtractAsync(input, artifact, folder.FullName, CancellationToken.None);
+        Require(File.Exists(Path.Combine(folder.FullName, setupScript)), "Setup's versioned sibling tree was extracted.");
+        Require(File.ReadAllText(Path.Combine(folder.FullName, "Install.cmd:Zone.Identifier")).Contains("ZoneId=3", StringComparison.Ordinal),
+            "The extracted installer retains Internet-origin metadata.");
+    }
+    finally
+    {
+        folder.Delete(recursive: true);
+    }
+
+    var substitute = InstallerZip("Install.cmd", "Portable.txt", setupScript, "Launcher-R1.1.0.20-windows-x64/other.txt");
+    using var substitutedArchive = new MemoryStream(substitute);
+    await ThrowsAsync<UpdateException>(() => LauncherArchiveSignature.VerifyAsync(transport, LauncherZipArtifact(substitute),
+        substitutedArchive, key, CancellationToken.None));
+}
+
+static async Task RejectUnsafeInstallerArchiveAsync()
+{
+    const string prefix = "Launcher-R1.1.0.20-windows-x64/";
+    foreach (var entry in new[] { prefix + "../escape.cmd", prefix + "note.txt:stream", prefix + "install.ps1" })
+    {
+        var payload = InstallerZip("Install.cmd", "Portable.txt", prefix + "Install.ps1", entry);
+        using var archive = new MemoryStream(payload);
+        var folder = Directory.CreateTempSubdirectory("updater-unsafe-archive-test-");
+        try
+        {
+            await ThrowsAsync<InvalidDataException>(() => LauncherInstaller.ExtractAsync(archive, LauncherZipArtifact(payload),
+                folder.FullName, CancellationToken.None));
+            Require(!folder.EnumerateFileSystemInfos().Any(), "Unsafe ZIP entries fail before writing files.");
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+}
+
+static Artifact LauncherZipArtifact(byte[] payload) => DownloadArtifact(payload) with
+{
+    Version = "1.1.0.20",
+    DownloadUri = new Uri("https://example.invalid/downloads/Launcher.zip")
+};
+
+static byte[] InstallerZip(params string[] entries)
+{
+    using var output = new MemoryStream();
+    using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+    {
+        foreach (string entry in entries)
+        {
+            using var contents = archive.CreateEntry(entry).Open();
+            contents.Write("Fixture only"u8);
+        }
+    }
+    return output.ToArray();
 }
 
 static async Task CancelDownloadAsync()

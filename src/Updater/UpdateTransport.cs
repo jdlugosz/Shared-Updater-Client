@@ -174,6 +174,44 @@ internal sealed class UpdateTransport : IDisposable
         }
     }
 
+    internal async Task<byte[]> DownloadSignatureAsync(Uri archiveUri, int signatureLength, CancellationToken cancellationToken)
+    {
+        var signatureUri = new UriBuilder(archiveUri) { Path = archiveUri.AbsolutePath + ".sig", Fragment = "" }.Uri;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(35));
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, signatureUri);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                .ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                throw new UpdateException("The publisher has not supplied an installer archive signature.");
+            if (response.StatusCode != HttpStatusCode.OK)
+                throw new UpdateException($"The signature server returned HTTP {(int)response.StatusCode}.");
+            if (response.Content.Headers.ContentLength is long length && length != signatureLength)
+                throw new UpdateException("The installer archive signature has an invalid length.");
+
+            using var input = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            var buffer = new byte[signatureLength + 1];
+            var count = await input.ReadAtLeastAsync(buffer, buffer.Length, false, deadline.Token).ConfigureAwait(false);
+            if (count != signatureLength)
+                throw new UpdateException("The installer archive signature has an invalid length.");
+            return buffer[..signatureLength];
+        }
+        catch (HttpRequestException)
+        {
+            throw new UpdateException("Could not connect to the installer signature server.");
+        }
+        catch (IOException)
+        {
+            throw new UpdateException("The connection closed before the installer signature could be read.");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new UpdateException("The installer signature download timed out.");
+        }
+    }
+
     private static DateTimeOffset? ReadRetryAfter(HttpResponseMessage response)
     {
         var retry = response.Headers.RetryAfter;
