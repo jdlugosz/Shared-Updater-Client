@@ -1,0 +1,40 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
+  <Bundle Name="$(var.DisplayName)"
+          Manufacturer="Długosz"
+          Version="$(var.Version)"
+          UpgradeCode="$(var.UpgradeCode)">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
+                                              LicenseUrl=""
+                                              SuppressOptionsUI="yes" />
+    </BootstrapperApplication>
+
+    <netfx:DotNetCoreSearch RuntimeType="desktop"
+                           Platform="x64"
+                           MajorVersion="10"
+                           Variable="DesktopRuntimeVersion" />
+
+    <Chain>
+      <ExePackage Id="DotNetDesktopRuntime"
+                  DisplayName="Microsoft .NET 10 Desktop Runtime (x64)"
+                  DetectCondition="DesktopRuntimeVersion &gt;= v$(var.RuntimeVersion)"
+                  InstallArguments="/install /quiet /norestart"
+                  Cache="remove"
+                  PerMachine="yes"
+                  Permanent="yes"
+                  Vital="yes">
+        <ExePackagePayload Name="$(var.RuntimeFileName)"
+                           DownloadUrl="$(var.RuntimeUrl)"
+                           Size="$(var.RuntimeSize)"
+                           Hash="$(var.RuntimeHash)"
+                           Compressed="no" />
+        <ExitCode Value="0" Behavior="success" />
+        <ExitCode Value="1641" Behavior="forceReboot" />
+        <ExitCode Value="3010" Behavior="scheduleReboot" />
+      </ExePackage>
+      <MsiPackage Id="UpdaterMsi" SourceFile="$(var.MsiPath)" Compressed="yes" />
+    </Chain>
+  </Bundle>
+</Wix>

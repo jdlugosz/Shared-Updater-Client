@@ -21,3 +21,7 @@ Run the helper from the project directory.
 The first command checks when due and opens a window only if it finds an upgrade for the installed application's package and selected track. The second checks immediately and opens the full package list. Either accepts `--scope user` or `--scope machine` to select an installed copy. Manual browsing works before an installer registers the suite. Checks use the configured scope's UUID when available and the Nil UUID otherwise. A successful check saves its date in the current user's registry.
 
 The tests run offline using an Atom feed emitted by the server for its example catalog and controlled HTTP responses. See [DESIGN.md](DESIGN.md) for the integration contract, security model, and remaining milestones.
+
+## Windows installer
+
+The x64 Setup executable contains the updater MSI and downloads the .NET 10 Desktop Runtime from Microsoft if needed. The [installer guide](installer/README.md) covers the Just me and All users packages, building, and testing on a clean VM.

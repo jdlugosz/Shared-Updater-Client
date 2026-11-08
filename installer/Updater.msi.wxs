@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?if $(var.Scope) = perUser ?>
+  <?define RegistryRoot = HKCU ?>
+  <?define ComponentGuid = "{455A7C0F-4700-42B2-8A7A-BC49AA4C9AB5}" ?>
+<?elseif $(var.Scope) = perMachine ?>
+  <?define RegistryRoot = HKLM ?>
+  <?define ComponentGuid = "{6D96A5C1-963B-4D7C-987D-E6BDC544FE41}" ?>
+<?else ?>
+  <?error Scope must be perUser or perMachine. ?>
+<?endif ?>
+
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
+  <Package Name="Shared Updater Client" Manufacturer="Długosz" Language="1033" Codepage="1250"
+           Version="$(var.Version)" UpgradeCode="$(var.UpgradeCode)" Scope="$(var.Scope)"
+           InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Codepage="1250" />
+    <MediaTemplate EmbedCab="yes" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Shared Updater Client is already installed." />
+
+    <netfx:DotNetCompatibilityCheck Platform="x64" RuntimeType="desktop"
+                                 Version="$(var.RuntimeVersion)" RollForward="latestPatch"
+                                 Property="UPDATERDOTNETCHECK" />
+    <Launch Condition='Installed OR UPDATERDOTNETCHECK = "0"'
+            Message="Shared Updater Client requires the x64 .NET Desktop Runtime $(var.RuntimeVersion) or a newer patch. Run Shared Updater Client Setup to install the runtime." />
+
+    <?if $(var.Scope) = perUser ?>
+      <StandardDirectory Id="LocalAppDataFolder">
+        <Directory Id="UserProgramsFolder" Name="Programs">
+          <Directory Id="PublisherFolder" Name="Długosz">
+            <Directory Id="InstallFolder" Name="Updater" />
+          </Directory>
+        </Directory>
+      </StandardDirectory>
+    <?else ?>
+      <StandardDirectory Id="ProgramFiles64Folder">
+        <Directory Id="PublisherFolder" Name="Długosz">
+          <Directory Id="InstallFolder" Name="Updater" />
+        </Directory>
+      </StandardDirectory>
+    <?endif ?>
+
+    <DirectoryRef Id="InstallFolder">
+      <Component Id="UpdaterClient" Guid="$(var.ComponentGuid)" Bitness="always64">
+        <File Id="UpdaterExe" Source="$(var.PublishDir)\Updater.exe" />
+        <File Source="$(var.PublishDir)\Updater.dll" />
+        <File Source="$(var.PublishDir)\Updater.deps.json" />
+        <File Source="$(var.PublishDir)\Updater.runtimeconfig.json" />
+
+        <RegistryKey Root="$(var.RegistryRoot)" Key="Software\Długosz\Updater\Client">
+          <RegistryValue Name="ExecutablePath" Type="string" Value="[#UpdaterExe]" KeyPath="yes" />
+          <RegistryValue Name="Version" Type="string" Value="$(var.Version)" />
+        </RegistryKey>
+
+        <?if $(var.Scope) = perUser ?>
+          <RemoveFolder Id="RemoveInstallFolder" Directory="InstallFolder" On="uninstall" />
+          <RemoveFolder Id="RemovePublisherFolder" Directory="PublisherFolder" On="uninstall" />
+          <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
+        <?endif ?>
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="SharedUpdater" Title="Shared Updater Client">
+      <ComponentRef Id="UpdaterClient" />
+    </Feature>
+  </Package>
+</Wix>

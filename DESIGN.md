@@ -39,14 +39,37 @@ Parse Atom by namespace. The server's version 1 metadata namespace is `https://d
 
 For automatic upgrade discovery, match the registered primary package and selected track. Prefer the native Windows platform and then `any`. Compare the chosen build to the installed one. The initial comparison accepts one to four dotted numeric components and pads absent trailing components with zero. A different build with a strictly higher numeric version is an upgrade. Entries with unknown required capabilities or a version outside this comparison policy remain visible in manual browsing. A track is a publisher assignment, so archived entries and other tracks do not become automatic upgrades based on version or date alone. The default `current` preference leaves the initial Launcher beta available through manual browsing.
 
-## Download trust and recovery
+## Download trust
 
 The feed and enclosure use normal TLS server authentication. A configured mirror is trusted to supply the feed and its download metadata. The server protocol supplies no independent signature for the feed. Before exposing a final filename, stream the payload into a temporary file in the destination folder, verify the exact byte length and SHA-256, and apply Windows Internet zone metadata. The folder must support Windows download security information. Move the verified file into place without replacing an existing file. Failed and canceled downloads remove the temporary file when the filesystem permits. No download or installer runs from an automatic check.
 
-Future installer handoff should confirm the selected package and publisher and record the build actually installed. Rollback should use the exact previously installed build and artifact from local history, even when its original download has been removed. Look for a retained verified installer first, then use the archived enclosure. The publisher's previous-good track can serve as a fallback with an explicit explanation. Suppress the rejected build after successful rollback so the next automatic check does not immediately offer it again.
+## Proposed installation and recovery
+
+Offer **Download** for every artifact the client can verify. Offer **Install** only for a package with a supported installation procedure and independently verified publisher identity. After the user selects **Install**, the updater can unpack a Launcher bundle into a fresh staging directory with path and size checks, then open Launcher’s regular setup wizard. Setup owns application shutdown, elevation, file replacement, and restart. A signed installer or signed manifest must cover the whole installable payload, including any scripts. Source, examples, documentation, and other related material stay as downloads the user can open or extract. [Windows publisher verification](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust) · [Safe archive extraction](https://learn.microsoft.com/en-us/dotnet/standard/io/zip-tar-best-practices)
+
+Record the active and previous successful installation for each exact copy, including its scope, package, immutable build ID, platform artifact, and verified digest. The installer owns this record so it also captures manual and offline installations. Record a transition when setup has committed and the registered active build confirms the result. A download, a canceled setup, or a failed setup leaves the successful history intact.
+
+**Roll back** should show the exact previous build and use a retained verified installer or fetch the same archived artifact. Launcher already has an executable-only rollback for a retained build. Use the archived setup if companion files must be restored as well, and preserve the user’s profile. A publisher-designated previous-good build can be offered as a labeled fallback when local history is unavailable.
+
+After a confirmed rollback, remember the rejected build for that installation. Also provide **Skip this build** and an explicit way to clear the skip. Match on package and immutable build ID so the skip survives a track change and later builds can still be offered. Exclude skipped builds when choosing a rollback target. The publisher can move a widely problematic build off a track while keeping its archive available for recovery. A future hard revocation would also need to block recovery from a cached copy.
+
+## Proposed updater distribution and self-update
+
+Full application setup should carry a small, signed Windows PowerShell bootstrap. Setup offers to provision the updater once per installation scope, reusing a compatible existing helper and preserving newer versions. An installed application’s **Check now** can offer the same bootstrap when its helper is missing. The script downloads the signed standalone updater setup from a fixed publisher HTTPS URL and verifies the expected signer before launch. After setup succeeds, rediscover the helper in the requested scope and continue an explicit check as the initiating user.
+
+If policy blocks the PowerShell bootstrap, ask the Windows Shell to open the updater’s HTTPS information page in the registered browser. The page explains that the updater is shared across Długosz applications and offers the same signed standalone setup as a manual download.
+
+Standalone updater setup starts without .NET 10. It embeds the framework-dependent updater MSI. The MSI checks for a compatible .NET 10 Desktop Runtime and can be installed directly when that prerequisite is present. Setup reuses a compatible runtime or downloads and runs Microsoft’s installer before applying the MSI. The system-wide runtime installation requires administrator privileges even when the updater is installed for just the current user. [Windows .NET runtime options](https://learn.microsoft.com/en-us/dotnet/core/install/windows) · [Application setup prerequisites](https://learn.microsoft.com/en-us/visualstudio/deployment/application-deployment-prerequisites)
+
+The initial x64 build produces separate Just me and All users setup executables and MSIs. Both install `Długosz\Updater\Updater.exe` under the applicable Programs directory. Callers discover the installed path and version in the 64-bit registry view at `Software\Długosz\Updater\Client` in the matching hive. Installer maintenance owns that discovery registration, while UUIDs, suite registrations, and preferences retain their existing lifetimes. See the [installer guide](installer/README.md).
+
+Running Launcher directly from an extracted folder should keep the portable setup path. A portable **Check now** can initially open the release page and let the user extract a newer copy alongside the old one. Any later in-place portable updating needs an explicit portable target and must preserve files beside that copy.
+
+Publish the updater as its own signed package on a stable track. Reuse the Atom and verified download paths. A separate setup program stages the replacement, waits for the running helper to exit, and activates the new version. Keep the previous working helper until the new version starts successfully. Provide a standalone repair download so recovery works if the updater cannot start. Rolling back Launcher changes only its own installation.
 
 ## Implementation milestones
 
 1. Check cadence and identity, parse the deployed Atom format, resolve the primary upgrade, browse the full feed, and save verified downloads.
 2. Add shared installation and caller discovery. Wire the Launcher startup, timer, About button, and installer registration into the helper contract. Exercise Windows proxy authentication and PAC in a managed environment.
-3. Define publisher verification and installer completion handling. Add persisted installation history, rollback, and rejected-build suppression. Define the helper's own update policy.
+3. Add publisher verification, an explicit installer handoff, and installer-owned history. Expose rollback and rejected-build suppression.
+4. Publish and service the shared updater independently.
