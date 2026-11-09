@@ -18,9 +18,31 @@ Run the helper from the project directory.
 & .\src\Updater\bin\Release\net10.0-windows\Updater.exe Launcher --check
 ```
 
-The first command checks when due and opens a window only if it finds an upgrade for the installed application's package and selected track. The second checks immediately and opens the full package list. Either accepts `--scope user` or `--scope machine` to select the suite registration. Manual browsing works before an installer registers the suite. Checks use the machine UUID if present, then the per-user UUID, then Nil. Automatic checks save their success date in the current user's registry. Manual checks save the primary package's track labels and leave the automatic check schedule alone.
+The first command checks when due and opens a window only if it finds an upgrade for the installed application's package and selected track. The second checks immediately and opens the full package list. The green check marks the installed package, and bold identifies the automatic update choice. The **Track** picker saves the preference for this application and updates the bold row. Beta also considers the release on `current`, so a newer release can be the automatic choice while its row shows `current`.
+
+Either command accepts `--scope user` or `--scope machine` to select the suite registration. Manual browsing works before an installer registers the suite. Checks use the machine UUID if present, then the per-user UUID, then Nil. Automatic checks save their success date in the current user's registry. Manual checks save the primary package's track labels and leave the automatic check schedule alone.
 
 The tests run offline using an Atom feed emitted by the server for its example catalog and controlled HTTP responses. See [DESIGN.md](DESIGN.md) for the integration contract, security model, and remaining milestones.
+
+## Try a feed connection failure
+
+From the project directory in 64-bit PowerShell, run a manual check for a temporary suite whose HTTPS endpoint is a closed loopback port. The normal Launcher check and its preferences stay separate from this test.
+
+```powershell
+$updater = (Resolve-Path '.\src\Updater\bin\Release\net10.0-windows\Updater.exe').Path
+$suite = 'feed-test-' + [Guid]::NewGuid().ToString('N')
+$state = "HKCU:\Software\Długosz\Updater\$suite"
+try {
+    New-Item -Path $state -Force | Out-Null
+    New-ItemProperty -Path $state -Name URLOverride -PropertyType String `
+        -Value 'https://127.0.0.1:1' | Out-Null
+    Start-Process -FilePath $updater -ArgumentList $suite, '--check' -Wait
+} finally {
+    if (Test-Path -LiteralPath $state) { Remove-Item -LiteralPath $state }
+}
+```
+
+The dialog reports that it could not connect to the update server. **Retry** makes another request and shows the same dialog while the endpoint is unavailable. **Dismiss** closes the check. In normal use, an automatic check fails quietly and schedules a retry while keeping the last successful check date.
 
 ## Windows installer
 

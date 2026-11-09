@@ -13,11 +13,14 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Atom fixture and optional extensions", () => RunSync(ReadFeed)),
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
+    ("Beta also follows newer current releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
+    ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
     ("Known tracks describe the primary package in the manual feed", () => RunSync(CollectTracks)),
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
+    ("Feed checks report communication failures and can recover", RetryFeedAsync),
     ("Installation IDs preserve tagged and externally assigned UUIDs", CheckInstallationIdsAsync),
     ("The machine installation ID takes precedence over the user ID", () => RunSync(CheckInstallationIdPrecedence)),
     ("HTTP response size and content type bounds", RejectInvalidHttpAsync),
@@ -119,6 +122,41 @@ static void ChooseUpgrade()
         installed, "windows-x64", "current") is null, "An unknown requirement prevents automatic selection.");
 }
 
+static void ChooseBetaUpgrade()
+{
+    var current = Parse(FeedFixture()).Artifacts.Single() with { Version = "1.10" };
+    var beta = current with { Build = "beta", Version = "1.9", Tracks = ["beta"] };
+    var archive = current with { Build = "archive", Version = "9.0", Tracks = [] };
+    var installed = new SuiteRegistration("launcher", "1.8", null);
+    var feed = new AtomFeed("launcher", "test", [archive, current, beta]);
+
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "beta") == current &&
+        current.Tracks.SequenceEqual(["current"]), "A newer current release qualifies without adding a beta label.");
+    Require(UpdatePolicy.FindUpgrade(feed, installed with { Version = "1.10" }, "windows-x64", "beta") is null,
+        "Beta does not downgrade when the current release is already installed.");
+    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [current, beta with { Version = "1.11" }] },
+        installed, "windows-x64", "beta")?.Build == beta.Build, "A newer beta still wins.");
+    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [current with { Requirements = ["unknown"] }, beta] },
+        installed, "windows-x64", "beta") == beta, "Ineligible current releases do not hide an eligible beta.");
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "fix-theme") is null,
+        "An unrelated track keeps its publisher assignments.");
+}
+
+static void MatchInstalled()
+{
+    var artifact = Parse(FeedFixture()).Artifacts.Single();
+    var installed = new SuiteRegistration("launcher", "1.0.0.0", null);
+
+    Require(UpdatePolicy.IsInstalled(artifact, installed, "windows-x64"),
+        "When build is unknown, omitted zero components match.");
+    Require(!UpdatePolicy.IsInstalled(artifact, installed with { Build = "other-build" }, "windows-x64"),
+        "An explicit build ID takes precedence over equal version strings.");
+    Require(!UpdatePolicy.IsInstalled(artifact, installed with { Package = "other-package" }, "windows-x64") &&
+        !UpdatePolicy.IsInstalled(artifact, installed, "windows-arm64"), "Companions and foreign platforms do not match.");
+    Require(UpdatePolicy.IsInstalled(artifact with { Platform = "any" }, installed, "windows-arm64"),
+        "An any-platform artifact can match.");
+}
+
 static void CheckCadence()
 {
     var epoch = new DateTimeOffset(1601, 1, 2, 1, 0, 0, TimeSpan.FromHours(2));
@@ -149,6 +187,8 @@ static void CollectTracks()
         .SequenceEqual(["helper-only"]), "Suite registration takes precedence.");
     Require(UpdatePolicy.KnownTracks(feed with { Artifacts = [] }, null).Length == 0,
         "An empty feed clears the track snapshot.");
+    Require(UpdatePolicy.SelectableTracks(feed with { Artifacts = [companion] }, null, "beta")
+        .SequenceEqual(["beta", "current"]), "An unavailable preference stays selectable alongside the default.");
 }
 
 static void CheckArguments()
@@ -237,6 +277,29 @@ static async Task CheckInstallationIdsAsync()
         return Response(new StringContent(FeedFixture(), Encoding.UTF8, "application/atom+xml"));
     }));
     await transport.CheckAsync(new Uri("https://updates.example.invalid"), taggedId, "launcher", CancellationToken.None);
+}
+
+static async Task RetryFeedAsync()
+{
+    var endpoint = new Uri("https://updates.example.invalid");
+    var calls = 0;
+    using var transport = new UpdateTransport(new FakeHttpHandler((_, _) => ++calls switch
+    {
+        1 => throw new HttpRequestException("Connection refused"),
+        2 => Response(new StringContent("<feed", Encoding.UTF8, "application/atom+xml")),
+        _ => Response(new StringContent(FeedFixture(), Encoding.UTF8, "application/atom+xml"))
+    }));
+
+    var connection = await ThrowsAsync<UpdateException>(() =>
+        transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None));
+    Require(connection.Message == "Could not connect to the update server.", "Report a connection failure.");
+
+    var invalidFeed = await ThrowsAsync<UpdateException>(() =>
+        transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None));
+    Require(invalidFeed.Message == "The update server returned an invalid feed.", "Report invalid Atom separately.");
+
+    var feed = await transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None);
+    Require(feed.Suite == "launcher" && feed.Artifacts.Count == 1, "A successful retry loads the feed.");
 }
 
 static void CheckInstallationIdPrecedence()

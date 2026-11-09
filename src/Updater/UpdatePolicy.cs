@@ -5,6 +5,9 @@ namespace SharedUpdater;
 
 internal static class UpdatePolicy
 {
+    internal const string CurrentTrack = "current";
+    private const string BetaTrack = "beta";
+
     internal static uint CheckDay(DateTimeOffset now) =>
         (uint)(now.ToFileTime() / TimeSpan.TicksPerDay);
 
@@ -35,21 +38,49 @@ internal static class UpdatePolicy
             .ToArray();
     }
 
+    internal static string[] SelectableTracks(AtomFeed feed, SuiteRegistration? installed, string selectedTrack) =>
+        [.. KnownTracks(feed, installed).Append(CurrentTrack).Append(selectedTrack)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    internal static bool IsInstalled(Artifact artifact, SuiteRegistration? installed, string platform)
+    {
+        if (installed is null || artifact.Package != installed.Package ||
+            (artifact.Platform != platform && artifact.Platform != "any"))
+            return false;
+
+        if (installed.Build is string build)
+            return artifact.Build == build;
+
+        return artifact.Version == installed.Version ||
+            (TryReadNumericVersion(artifact.Version, out var artifactVersion) &&
+             TryReadNumericVersion(installed.Version, out var installedVersion) && artifactVersion == installedVersion);
+    }
+
     internal static Artifact? FindUpgrade(AtomFeed feed, SuiteRegistration? installed, string platform, string track)
     {
         if (installed is null || !TryReadNumericVersion(installed.Version, out var installedVersion))
             return null;
 
-        var onTrack = feed.Artifacts.Where(artifact => artifact.Package == installed.Package &&
-            artifact.Tracks.Contains(track, StringComparer.Ordinal));
-        var candidate = onTrack.FirstOrDefault(artifact => artifact.Platform == platform) ??
-            onTrack.FirstOrDefault(artifact => artifact.Platform == "any");
-
-        if (candidate is null || candidate.Build == installed.Build || candidate.Requirements.Count != 0 ||
-            !TryReadNumericVersion(candidate.Version, out var availableVersion) || availableVersion <= installedVersion)
-            return null;
+        var onPackage = feed.Artifacts.Where(artifact => artifact.Package == installed.Package);
+        var candidate = FindOnTrack(track, out var candidateVersion);
+        if (track == BetaTrack && FindOnTrack(CurrentTrack, out var releaseVersion) is { } release &&
+            (candidate is null || releaseVersion > candidateVersion))
+            return release;
 
         return candidate;
+
+        Artifact? FindOnTrack(string label, out Version? availableVersion)
+        {
+            availableVersion = null;
+            var onTrack = onPackage.Where(artifact => artifact.Tracks.Contains(label, StringComparer.Ordinal));
+            var artifact = onTrack.FirstOrDefault(artifact => artifact.Platform == platform) ??
+                onTrack.FirstOrDefault(artifact => artifact.Platform == "any");
+            if (artifact is null || artifact.Build == installed.Build || artifact.Requirements.Count != 0 ||
+                !TryReadNumericVersion(artifact.Version, out availableVersion) || availableVersion <= installedVersion)
+                return null;
+
+            return artifact;
+        }
     }
 
     private static bool TryReadNumericVersion(string text, out Version? version)

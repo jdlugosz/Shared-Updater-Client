@@ -1,10 +1,11 @@
+using System.Diagnostics;
 using Microsoft.Win32;
 
 namespace SharedUpdater;
 
 internal enum InstallScope { User, Machine }
 
-internal sealed record SuiteRegistration(string Package, string Version, string Build);
+internal sealed record SuiteRegistration(string Package, string Version, string? Build);
 
 internal sealed record SuiteSettings(
     Uri Endpoint,
@@ -17,6 +18,7 @@ internal sealed record SuiteSettings(
 internal static class WindowsSettings
 {
     private const string UpdaterKey = @"Software\Długosz\Updater";
+    private const string LauncherUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Dlugosz.Launcher";
     private const string LastSuccessValue = "LastSuccessfulAutomaticCheckDay";
     private const string RetryAfterValue = "AutomaticRetryAfterUtc";
     private static readonly Uri DefaultEndpoint = new("https://updates.dlugosz.enterprises/");
@@ -32,7 +34,7 @@ internal static class WindowsSettings
         using var state = user?.OpenSubKey(suite);
         string? url = ReadText(state, "URLOverride") ?? ReadText(user, "URLOverride");
         uint cadence = ReadDword(state, "CadenceDays") ?? ReadDword(user, "CadenceDays") ?? 30;
-        string track = ReadText(state, "Track") ?? ReadText(user, "Track") ?? "current";
+        string track = ReadText(state, "Track") ?? ReadText(user, "Track") ?? UpdatePolicy.CurrentTrack;
         if (!Protocol.IsIdentifier(track))
             throw new InvalidDataException("The Track setting must be a canonical track identifier.");
         return new SuiteSettings(ReadEndpoint(url), cadence, track,
@@ -81,6 +83,15 @@ internal static class WindowsSettings
     {
         using var state = CreateStateKey(suite);
         state.SetValue("KnownTracks", tracks, RegistryValueKind.MultiString);
+    }
+
+    public static void RecordTrack(string suite, string track)
+    {
+        if (!Protocol.IsIdentifier(track))
+            throw new InvalidDataException("The Track setting must be a canonical track identifier.");
+
+        using var state = CreateStateKey(suite);
+        state.SetValue("Track", track, RegistryValueKind.String);
     }
 
     public static IDisposable? TryAcquire(string suite)
@@ -142,7 +153,7 @@ internal static class WindowsSettings
         using var root = OpenBaseKey(scope);
         using var registration = root.OpenSubKey($@"{UpdaterKey}\Suites\{suite}");
         if (registration is null)
-            return null;
+            return suite == "launcher" ? ReadLauncherRegistration(root, scope) : null;
 
         string? package = ReadText(registration, "Package");
         string? version = ReadText(registration, "Version");
@@ -151,6 +162,32 @@ internal static class WindowsSettings
             build is null || !Protocol.IsIdentifier(build))
             throw new InvalidDataException("The suite registration requires valid Package and Build identifiers and a Version.");
         return new SuiteRegistration(package, version, build);
+    }
+
+    private static SuiteRegistration? ReadLauncherRegistration(RegistryKey root, InstallScope scope)
+    {
+        using var registration = root.OpenSubKey(LauncherUninstallKey);
+        string scopeName = scope == InstallScope.Machine ? "AllUsers" : "CurrentUser";
+        if (registration?.GetValue("LauncherRegistrationSchema") is not 1 ||
+            registration.GetValue("LauncherInstallScope") as string != scopeName ||
+            registration.GetValue("InstallLocation", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string directory ||
+            !Path.IsPathFullyQualified(directory))
+            return null;
+
+        // The active executable may have changed since Programs and Features was registered.
+        try
+        {
+            var version = FileVersionInfo.GetVersionInfo(Path.Combine(directory, "Launcher.exe"));
+            if (version.InternalName != "Launcher" || version.FileVersion is null)
+                return null;
+            string number = new Version(version.FileMajorPart, version.FileMinorPart,
+                version.FileBuildPart, version.FilePrivatePart).ToString();
+            return new SuiteRegistration("launcher", number, null);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
     }
 
     private static string? ReadText(RegistryKey? key, string? name)

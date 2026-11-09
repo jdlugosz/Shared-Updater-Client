@@ -8,6 +8,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
         if (!TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor))
         {
             MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]",
@@ -43,20 +46,24 @@ internal static class Program
             return 0;
 
         using var transport = new UpdateTransport();
+        var installationId = WindowsSettings.GetInstallationId();
         AtomFeed feed;
-        try
+        while (true)
         {
-            var installationId = WindowsSettings.GetInstallationId();
-            feed = transport.CheckAsync(settings.Endpoint, installationId, suite, CancellationToken.None)
-                .GetAwaiter().GetResult();
-        }
-        catch (UpdateException failure)
-        {
-            if (manual)
-                ShowError(failure.Message);
-            else
-                WindowsSettings.RecordAutomaticRetry(suite, RetryTime(failure, DateTimeOffset.UtcNow));
-            return 1;
+            try
+            {
+                feed = transport.CheckAsync(settings.Endpoint, installationId, suite, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                break;
+            }
+            catch (UpdateException failure)
+            {
+                if (manual && RetryManualCheck(failure))
+                    continue;
+                if (!manual)
+                    WindowsSettings.RecordAutomaticRetry(suite, RetryTime(failure, DateTimeOffset.UtcNow));
+                return 1;
+            }
         }
 
         if (manual)
@@ -65,8 +72,24 @@ internal static class Program
             WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         var upgrade = UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track);
         if (manual || upgrade is not null)
-            PackageBrowser.Show(feed, upgrade, transport, anchor, manual ? settings.Track : null);
+            PackageBrowser.Show(feed, transport, settings, anchor);
         return 0;
+    }
+
+    private static bool RetryManualCheck(UpdateException failure)
+    {
+        var retry = new TaskDialogButton("&Retry");
+        var dismiss = new TaskDialogButton("&Dismiss");
+        return TaskDialog.ShowDialog(new TaskDialogPage
+        {
+            Caption = "Shared Updater",
+            Heading = "Could not check for updates",
+            Text = $"{failure.Message}\n\nChoose Retry to check again, or Dismiss to check later.",
+            Icon = TaskDialogIcon.Warning,
+            AllowCancel = true,
+            Buttons = { retry, dismiss },
+            DefaultButton = retry
+        }) == retry;
     }
 
     private static DateTimeOffset RetryTime(UpdateException failure, DateTimeOffset now)

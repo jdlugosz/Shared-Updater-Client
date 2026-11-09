@@ -21,7 +21,7 @@ Read the 64-bit registry view. Use the stable ASCII suite ID in lowercase for su
 
 Shared Updater setup generates a random UUIDv4 when it needs an ID. **All users** provisions the machine ID in HKLM as part of the elevated MSI transaction. **Just me** provisions an HKCU ID only when neither hive already has an ID. Existing IDs, including an explicit Nil UUID, survive repair, upgrades, and uninstall. The helper uses the HKLM ID if present and otherwise reads HKCU. With neither value present, it sends Nil. `Anonymous=1` in HKCU selects Nil for either scope.
 
-Suite installers register their installed package, version, and build. A suite-only invocation prefers a per-user registration and then a machine registration. The caller can pass `--scope user` or `--scope machine` to select the suite registration. The installed version is unknown when registration is absent.
+Suite installers can register their installed package, version, and build. A suite-only invocation prefers a per-user registration and then a machine registration. The caller can pass `--scope user` or `--scope machine` to select the suite registration. For existing Launcher installations, the updater can read the active executable's file version using the install directory in the Launcher Programs and Features registration for the same scope. This supplies a version even when the build ID is unavailable.
 
 Resolve each preference independently from suite, user-wide, then built-in values.
 
@@ -29,11 +29,11 @@ Resolve each preference independently from suite, user-wide, then built-in value
 | --- | --- | --- |
 | `URLOverride` | `REG_SZ` | `https://updates.dlugosz.enterprises/`. Accept an HTTPS origin, optionally with a port. An empty suite value selects the built-in origin even if the user-wide value specifies a mirror. |
 | `CadenceDays` | `REG_DWORD` | 30 days. Zero disables automatic checks. |
-| `Track` | `REG_SZ` | `current`. To follow beta releases, set `beta` explicitly. |
+| `Track` | `REG_SZ` | `current`. Select another track in the package browser. |
 
 A successful automatic response, including a valid empty feed, updates `LastSuccessfulAutomaticCheckDay` to the number of whole UTC days since January 1, 1601. This is FILETIME divided by 864,000,000,000. A missing or future success date makes the next automatic check due. A failed automatic check preserves the successful date and saves a retry time as UTC FILETIME ticks. Start with a randomized 15–30 minute delay, honor a later HTTP 503 Retry-After up to one day, and disregard a stored retry more than a day ahead after a clock change. The helper exits between invocations. An automatic retry happens on the next caller invocation after the delay. Manual checks leave both automatic values alone. The older `LastSuccessfulCheckDay` mixed both modes, so the new automatic date starts with the first successful automatic check.
 
-The `Track` preference is the label the user follows. The catalog assigns track labels to builds and can reassign them independently of an installed build. A successful manual check replaces `KnownTracks` with the distinct labels on the primary package in that response, across platforms. Use the registered package ID or the suite's same-name package before registration. The browser displays the effective preference. Discovered labels leave that preference intact.
+The `Track` preference is the label the user follows. The catalog assigns track labels to builds and can reassign them independently of an installed build. A successful manual check replaces `KnownTracks` with the distinct labels on the primary package in that response, across platforms. Use the registered package ID or the suite's same-name package before registration. The selector includes those labels, `current`, and the user's existing preference. Selecting a track saves it for that suite and immediately refreshes the automatic upgrade highlight.
 
 ## Server and selection contract
 
@@ -41,7 +41,7 @@ Use `GET /updchk/<uuid>/<suite>` and accept HTTP 200 with `application/atom+xml`
 
 Parse Atom by namespace. The server's version 1 metadata namespace is `https://dlugosz.enterprises/ns/updater/1`. Require the expected suite, catalog revision, and the artifact's package, kind, build, version, platform, information link, enclosure link, byte length, and SHA-256. Ignore optional extension elements. Reject invalid XML, duplicate artifact keys and conflicting track assignments. The entry identity is package, build, and platform. The same build can be offered for multiple platforms. Keep each artifact distinct in the browser.
 
-For automatic upgrade discovery, match the registered primary package and selected track. Prefer the native Windows platform and then `any`. Compare the chosen build to the installed one. The initial comparison accepts one to four dotted numeric components and pads absent trailing components with zero. A different build with a strictly higher numeric version is an upgrade. Entries with unknown required capabilities or a version outside this comparison policy remain visible in manual browsing. A track is a publisher assignment, so archived entries and other tracks do not become automatic upgrades based on version or date alone. The default `current` preference leaves the initial Launcher beta available through manual browsing.
+For automatic upgrade discovery, match the registered primary package and selected track. Prefer the native Windows platform and then `any` within each eligible track. The version comparison accepts one to four dotted numeric components and pads absent trailing components with zero. A different build with a strictly higher numeric version is an upgrade. Entries with unknown required capabilities or a version outside this comparison policy remain visible in manual browsing. The `beta` preference also considers the `current` assignment and chooses the newer eligible version, preferring beta on equal versions. The browser displays the publisher's track labels. Untagged archives remain available through manual browsing.
 
 ## Download trust
 
@@ -71,7 +71,11 @@ The x64 build produces one setup executable and one MSI with a choice of Just me
 
 Running Launcher directly from an extracted folder should keep the portable setup path. A portable **Check now** can initially open the release page and let the user extract a newer copy alongside the old one. Any later in-place portable updating needs an explicit portable target and must preserve files beside that copy.
 
-Publish the updater as its own signed package on a stable track. Reuse the Atom and verified download paths. A separate setup program stages the replacement, waits for the running helper to exit, and activates the new version. Keep the previous working helper until the new version starts successfully. Provide a standalone repair download so recovery works if the updater cannot start. Rolling back Launcher changes only its own installation.
+Publish one `shared-updater` package with signed Setup artifacts. Add it to the package list of each participating application suite, so the same Atom response includes application and updater releases. Assign the updater's `current` track within each suite using the same published build. The client's version check decides whether the current Setup is newer than the helper that is running. A newer compatible updater appears in bold in the same list, alongside any bold application candidate. An application's track choice applies to its own package.
+
+Require an explicit install in the first release of self-update. A manual check can offer it immediately. A scheduled app check can evaluate the same feed and surface the updater when the package window is already open. Read the installed helper's version and scope from the Client registration that matches the running executable. Verify the published Setup length and SHA-256, and require Windows to trust the Authenticode signature from an approved publisher. Hand the verified Setup to a separate process, coordinate against other updater sessions using the same installation, and let the running helper exit before Setup replaces it. Setup must preserve the selected installation scope even when both scopes are present. After a confirmed upgrade, reopen the original package check as the initiating user.
+
+Keep a standalone repair download for cases where the updater cannot start. Windows Installer can roll back a failed installation transaction. Recovery after an upgrade that completes but fails to start needs its own previous-version and health-check design. Rolling back an application changes only that application's installation.
 
 ## Implementation milestones
 

@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Windows.Forms;
 
 namespace SharedUpdater;
@@ -8,7 +10,11 @@ namespace SharedUpdater;
 internal sealed class PackageBrowser : Form
 {
     private readonly UpdateTransport transport;
-    private readonly string suite;
+    private readonly AtomFeed feed;
+    private readonly SuiteRegistration? registration;
+    private readonly Font upgradeFont;
+    private string track;
+    private ImageList? rowImages;
     private readonly ListView packages = new()
     {
         Dock = DockStyle.Fill,
@@ -17,8 +23,13 @@ internal sealed class PackageBrowser : Form
         HideSelection = false,
         MultiSelect = false,
         HeaderStyle = ColumnHeaderStyle.Nonclickable,
+        OwnerDraw = true,
         ShowItemToolTips = true,
         AccessibleName = "Available packages"
+    };
+    private readonly ComboBox tracks = new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList, Width = 100, DropDownWidth = 220, AccessibleName = "Update track"
     };
     private readonly Button information = new() { Text = "Open &information page", AutoSize = true };
     private readonly Button download = new() { Text = "&Download…", AutoSize = true };
@@ -29,27 +40,22 @@ internal sealed class PackageBrowser : Form
     private bool closeAfterTransfer;
     private bool setupRunning;
 
-    internal static void Show(AtomFeed feed, Artifact? upgrade, UpdateTransport transport,
-        BrowserAnchor? anchor = null, string? track = null)
+    internal static void Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor)
     {
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        using var browser = new PackageBrowser(feed, upgrade, transport, track);
+        using var browser = new PackageBrowser(feed, transport, settings);
         if (anchor is BrowserAnchor about)
-        {
             BrowserPlacement.Attach(browser, about);
-            browser.Load += (_, _) => browser.FitTitleColumn();
-        }
-        using var emphasis = upgrade is null ? null : new Font(browser.packages.Font, FontStyle.Bold);
-        browser.AddPackages(feed, upgrade, emphasis);
+        browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
     }
 
-    private PackageBrowser(AtomFeed feed, Artifact? upgrade, UpdateTransport transport, string? track)
+    private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings)
     {
         this.transport = transport;
-        suite = feed.Suite;
+        this.feed = feed;
+        registration = settings.Registration;
+        track = settings.Track;
+        upgradeFont = new Font(packages.Font, FontStyle.Bold);
         Text = $"Updates for {feed.Suite}";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
@@ -61,46 +67,113 @@ internal sealed class PackageBrowser : Form
         packages.Columns.Add("Platform", 125);
         packages.Columns.Add("Track", 105);
         packages.Columns.Add("Package", 180);
+        packages.DrawColumnHeader += (_, e) => DrawColumnHeader(e);
+        packages.DrawItem += (_, e) => e.DrawDefault = true;
+        packages.DrawSubItem += (_, e) => e.DrawDefault = true;
+
+        var preferences = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+        var installed = new Label
+        {
+            Text = registration is null ? "Installed version unavailable" : $"Installed version {registration.Version}",
+            UseMnemonic = false, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0)
+        };
+        var trackLabel = new Label { Text = "&Track", AutoSize = true, Anchor = AnchorStyles.Left };
+        var trackPreference = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Left,
+            WrapContents = false, Margin = Padding.Empty
+        };
+        tracks.Items.AddRange(UpdatePolicy.SelectableTracks(feed, registration, track));
+        tracks.SelectedItem = track;
+        tracks.SelectionChangeCommitted += (_, _) => ChangeTrack();
+        trackPreference.Controls.AddRange([trackLabel, tracks]);
+        preferences.Controls.AddRange([installed, trackPreference]);
+        packages.HandleCreated += (_, _) => RefreshRowImages(preferences);
+        packages.DpiChangedAfterParent += (_, _) => RefreshRowImages(preferences);
 
         var actions = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = true
+            WrapContents = true,
+            Margin = Padding.Empty
         };
         actions.Controls.AddRange([information, download, install, cancel]);
-
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = track is null ? 3 : 4,
+        var dismiss = new Button { Text = "&Dismiss", AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        dismiss.Click += (_, _) => Close();
+        CancelButton = dismiss;
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4,
             Padding = new Padding(10) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var row = 0;
-        if (track is not null)
-        {
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(new Label { Text = $"Following track {track}", AutoSize = true, UseMnemonic = false }, 0, row++);
-        }
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        layout.Controls.Add(packages, 0, row++);
-        layout.Controls.Add(actions, 0, row++);
-        layout.Controls.Add(status, 0, row);
+        layout.Controls.Add(preferences, 0, 0);
+        layout.Controls.Add(packages, 0, 1);
+        layout.Controls.Add(actions, 0, 2);
+        layout.Controls.Add(dismiss, 1, 2);
+        layout.Controls.Add(status, 0, 3);
+        layout.SetColumnSpan(preferences, 2);
+        layout.SetColumnSpan(packages, 2);
+        layout.SetColumnSpan(status, 2);
         Controls.Add(layout);
 
-        status.Text = feed.Artifacts.Count == 0 ? "No packages are available." :
-            upgrade is not null ? "An update is available. The upgrade is highlighted." :
-            "Select a package to see its information page or download it.";
         packages.SelectedIndexChanged += (_, _) => UpdateButtons();
         information.Click += (_, _) => OpenInformationPage();
         download.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: false);
         install.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: true);
         cancel.Click += (_, _) => transfer?.Cancel();
+        AddPackages();
         UpdateButtons();
     }
 
     private Artifact? SelectedArtifact =>
         packages.SelectedItems.Count == 1 ? (Artifact?)packages.SelectedItems[0].Tag : null;
+
+    private int TitleInset => packages.DeviceDpi * 24 / 96;
+
+    private void DrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
+    {
+        e.DrawBackground();
+        int inset = e.ColumnIndex == 0 ? TitleInset : packages.DeviceDpi * 7 / 96;
+        if (e.Bounds.Width <= inset)
+            return;
+        var text = Rectangle.FromLTRB(e.Bounds.Left + inset, e.Bounds.Top, e.Bounds.Right, e.Bounds.Bottom);
+        TextRenderer.DrawText(e.Graphics, e.Header?.Text, e.Font, text,
+            SystemInformation.HighContrast ? SystemColors.ControlText : SystemColors.GrayText,
+            TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+    }
+
+    private void RefreshRowImages(FlowLayoutPanel preferences)
+    {
+        preferences.Padding = new Padding(TitleInset - 2, 0, 0, 0);
+        int size = packages.DeviceDpi * 16 / 96;
+        var images = new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit };
+        _ = images.Handle;
+        using var icon = new Bitmap(size, size);
+        images.Images.Add(icon);
+        using (var graphics = Graphics.FromImage(icon))
+        {
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.ScaleTransform(size / 16f, size / 16f);
+            using var pen = new Pen(SystemInformation.HighContrast ? SystemColors.WindowText : Color.ForestGreen, 2)
+            {
+                StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+            };
+            graphics.DrawLines(pen, [new Point(3, 8), new Point(7, 12), new Point(13, 4)]);
+        }
+        images.Images.Add(icon);
+        packages.SmallImageList = images;
+        rowImages?.Dispose();
+        rowImages = images;
+    }
 
     private void FitTitleColumn()
     {
@@ -111,29 +184,29 @@ internal sealed class PackageBrowser : Form
             title.Width = available;
     }
 
-    private void AddPackages(AtomFeed feed, Artifact? upgrade, Font? emphasis)
+    private void AddPackages()
     {
-        ListViewItem? upgradeItem = null;
+        string platform = UpdatePolicy.NativePlatform;
+        var installed = feed.Artifacts.Where(artifact => UpdatePolicy.IsInstalled(artifact, registration, platform))
+            .OrderByDescending(artifact => artifact.Platform == platform).FirstOrDefault();
         packages.BeginUpdate();
         foreach (var artifact in feed.Artifacts)
         {
+            bool isInstalled = artifact == installed;
             var item = new ListViewItem(
-                [artifact.Title, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), artifact.Package])
+                [artifact.Title, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), artifact.Package],
+                isInstalled ? 1 : 0)
             {
                 Tag = artifact,
-                ToolTipText = artifact.Requirements.Count == 0 ? artifact.Title :
-                    $"{artifact.Title}\r\nRequires {string.Join(", ", artifact.Requirements)}"
+                ToolTipText = artifact.Title + (isInstalled ? "\r\nCurrently installed" : "") +
+                    (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}")
             };
-            if (artifact.Id == upgrade?.Id && emphasis is not null)
-            {
-                item.Font = emphasis;
-                upgradeItem = item;
-            }
             packages.Items.Add(item);
         }
         packages.EndUpdate();
 
-        var initial = upgradeItem ?? (packages.Items.Count > 0 ? packages.Items[0] : null);
+        var initial = MarkAutomaticChoice() ?? packages.Items.Cast<ListViewItem>().FirstOrDefault(item => item.ImageIndex == 1) ??
+            (packages.Items.Count == 0 ? null : packages.Items[0]);
         if (initial is not null)
         {
             Shown += (_, _) =>
@@ -146,6 +219,40 @@ internal sealed class PackageBrowser : Form
         }
     }
 
+    private ListViewItem? MarkAutomaticChoice()
+    {
+        var upgrade = UpdatePolicy.FindUpgrade(feed, registration, UpdatePolicy.NativePlatform, track);
+        ListViewItem? chosen = null;
+        foreach (ListViewItem item in packages.Items)
+        {
+            bool automaticChoice = ((Artifact)item.Tag!).Id == upgrade?.Id;
+            item.Font = automaticChoice ? upgradeFont : packages.Font;
+            if (automaticChoice)
+                chosen = item;
+        }
+        status.Text = feed.Artifacts.Count == 0 ? "No packages are available." :
+            chosen is not null ? "The automatic update choice is in bold." :
+            "Select a package to see its information page or download it.";
+        return chosen;
+    }
+
+    private void ChangeTrack()
+    {
+        if (tracks.SelectedItem is not string selection || selection == track)
+            return;
+        try
+        {
+            WindowsSettings.RecordTrack(feed.Suite, selection);
+            track = selection;
+            MarkAutomaticChoice();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            tracks.SelectedItem = track;
+            status.Text = "Couldn’t save the update track. The previous track is still selected.";
+        }
+    }
+
     private void UpdateButtons()
     {
         bool ready = transfer is null && SelectedArtifact is not null;
@@ -155,9 +262,10 @@ internal sealed class PackageBrowser : Form
         install.Visible = canInstall;
         install.Enabled = ready && canInstall;
         cancel.Enabled = transfer is not null && !setupRunning;
+        tracks.Enabled = transfer is null;
     }
 
-    private bool CanInstall(Artifact artifact) => LauncherArchiveSignature.Available && LauncherInstaller.Supports(suite, artifact);
+    private bool CanInstall(Artifact artifact) => LauncherArchiveSignature.Available && LauncherInstaller.Supports(feed.Suite, artifact);
 
     private void OpenInformationPage()
     {
@@ -294,6 +402,16 @@ internal sealed class PackageBrowser : Form
             transfer.Cancel();
         }
         base.OnFormClosing(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            rowImages?.Dispose();
+            upgradeFont.Dispose();
+        }
     }
 
     private static string SuggestedFileName(Artifact artifact)
