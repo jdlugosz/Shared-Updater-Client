@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string] $Version = '1.0.14',
+    [string] $Version = '1.0.15',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',
@@ -109,7 +109,7 @@ try {
         $vcvars, $nativeDir, $identityDll
     Invoke-BuildTool $env:ComSpec @('/d', '/c', $compile)
     $scopeDll = Join-Path $nativeDir 'DetectSetupScope.dll'
-    $compile = 'call "{0}" && cl /nologo /W4 /WX /O2 /MT /LD /std:c++17 /I"{1}" /I"{2}" /Fo{3}\DetectSetupScope.obj /Fe{4} DetectSetupScope.cpp msi.lib advapi32.lib' -f
+    $compile = 'call "{0}" && cl /nologo /W4 /WX /O2 /MT /LD /std:c++17 /I"{1}" /I"{2}" /Fo{3}\DetectSetupScope.obj /Fe{4} DetectSetupScope.cpp msi.lib advapi32.lib user32.lib' -f
         $vcvars, $BaFunctionsInclude, $BootstrapperInclude, $nativeDir, $scopeDll
     Invoke-BuildTool $env:ComSpec @('/d', '/c', $compile)
 

@@ -133,7 +133,7 @@ internal static class BrowserPlacement
         return (long)x * x + (long)y * y;
     }
 
-    private static bool TryReadAnchor(BrowserAnchor anchor, out Rectangle bounds)
+    internal static bool TryReadAnchor(BrowserAnchor anchor, out Rectangle bounds)
     {
         bounds = Rectangle.Empty;
         if (anchor.ProcessId == 0 || GetWindowThreadProcessId(anchor.Window, out var pid) == 0 ||

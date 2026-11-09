@@ -48,7 +48,7 @@ internal sealed class PackageBrowser : Form
         AccessibleDescription = "Enter zero to turn off automatic checks."
     };
     private readonly Label cadenceCaption = new() { Text = "Check &every", AutoSize = true, Anchor = AnchorStyles.Left };
-    private readonly ToolTip rowTip = new() { ShowAlways = true };
+    private readonly ToolTip toolTip = new() { ShowAlways = true };
     private readonly System.Windows.Forms.Timer rowTipDelay = new() { Interval = 450 };
     private readonly Button information = new() { Text = "Open &information page", AutoSize = true };
     private readonly Button download = new() { Text = "&Download…", AutoSize = true };
@@ -234,10 +234,12 @@ internal sealed class PackageBrowser : Form
 
         void UpdateVersionButton()
         {
+            const string hide = "Hide Updater Client version and packages";
             cadenceCaption.Visible = !showUpdaterArtifacts;
             version.Text = showUpdaterArtifacts ? $"Updater Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
             version.AccessibleName = showUpdaterArtifacts ? version.Text : reveal;
-            version.AccessibleDescription = showUpdaterArtifacts ? "Hide Updater Client version and packages." : null;
+            version.AccessibleDescription = showUpdaterArtifacts ? hide : null;
+            toolTip.SetToolTip(version, showUpdaterArtifacts ? hide : reveal);
         }
 
         UpdateVersionButton();
@@ -414,7 +416,7 @@ internal sealed class PackageBrowser : Form
         if (item == hoveredRow)
             return;
         rowTipDelay.Stop();
-        rowTip.Hide(packages);
+        toolTip.Hide(packages);
         hoveredRow = item;
         if (item is not null)
             rowTipDelay.Start();
@@ -425,7 +427,7 @@ internal sealed class PackageBrowser : Form
         rowTipDelay.Stop();
         Point pointer = packages.PointToClient(Cursor.Position);
         if (hoveredRow is { } item && RowAt(pointer) == item)
-            rowTip.Show(item.ToolTipText, packages, pointer.X + 12, pointer.Y + 20, RowTipDuration);
+            toolTip.Show(item.ToolTipText, packages, pointer.X + 12, pointer.Y + 20, RowTipDuration);
     }
 
     private static void SelectPackage(ListViewItem item)
@@ -676,7 +678,7 @@ internal sealed class PackageBrowser : Form
         {
             rowImages?.Dispose();
             rowTipDelay.Dispose();
-            rowTip.Dispose();
+            toolTip.Dispose();
             upgradeFont.Dispose();
         }
     }

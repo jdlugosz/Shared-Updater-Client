@@ -21,6 +21,8 @@ struct ScopeDetection {
     IBootstrapperEngine* engine;
     bool foundRelatedBundle;
     BOOTSTRAPPER_SCOPE requestedScope;
+    UINT attentionMessage;
+    HWND setupWindow;
 };
 
 ScopeDetection detection;
@@ -29,6 +31,31 @@ struct InstalledScopes {
     bool machine;
     bool user;
 };
+
+struct ScopeOverride {
+    bool useDefault = false;
+    BOOTSTRAPPER_SCOPE scope = BOOTSTRAPPER_SCOPE_DEFAULT;
+};
+
+ScopeOverride ReadScopeOverride(IBootstrapperEngine& engine)
+{
+    wchar_t value[16]{};
+    SIZE_T length = ARRAYSIZE(value);
+    if (FAILED(engine.GetVariableString(L"UpdaterUpgradeScope", value, &length))) {
+        return {};
+    }
+
+    if (wcscmp(value, L"Default") == 0) {
+        return {true, BOOTSTRAPPER_SCOPE_DEFAULT};
+    }
+    if (wcscmp(value, L"PerMachine") == 0) {
+        return {false, BOOTSTRAPPER_SCOPE_PER_MACHINE};
+    }
+    if (wcscmp(value, L"PerUser") == 0) {
+        return {false, BOOTSTRAPPER_SCOPE_PER_USER};
+    }
+    return {};
+}
 
 bool IsInstalledMsi(const wchar_t* productCode, MSIINSTALLCONTEXT context)
 {
@@ -106,24 +133,14 @@ HRESULT BeginScopeDetection(ScopeDetection& state, BA_ONDETECTBEGIN_RESULTS& res
 {
     auto& engine = *state.engine;
     state.foundRelatedBundle = false;
-    state.requestedScope = BOOTSTRAPPER_SCOPE_DEFAULT;
+    const auto requested = ReadScopeOverride(engine);
+    state.requestedScope = requested.scope;
     const auto installed = FindInstalledMsiScopes();
 
-    wchar_t value[16]{};
-    SIZE_T length = ARRAYSIZE(value);
-    if (SUCCEEDED(engine.GetVariableString(L"UpdaterUpgradeScope", value, &length))) {
-        if (wcscmp(value, L"Default") == 0) {
-            const auto scope = installed.machine ? BOOTSTRAPPER_SCOPE_PER_MACHINE :
-                installed.user ? BOOTSTRAPPER_SCOPE_PER_USER : BOOTSTRAPPER_SCOPE_DEFAULT;
-            return SetSetupScope(engine, scope);
-        }
-
-        if (wcscmp(value, L"PerMachine") == 0) {
-            state.requestedScope = BOOTSTRAPPER_SCOPE_PER_MACHINE;
-        }
-        else if (wcscmp(value, L"PerUser") == 0) {
-            state.requestedScope = BOOTSTRAPPER_SCOPE_PER_USER;
-        }
+    if (requested.useDefault) {
+        const auto scope = installed.machine ? BOOTSTRAPPER_SCOPE_PER_MACHINE :
+            installed.user ? BOOTSTRAPPER_SCOPE_PER_USER : BOOTSTRAPPER_SCOPE_DEFAULT;
+        return SetSetupScope(engine, scope);
     }
 
     const auto installedScope = installed.machine == installed.user ? BOOTSTRAPPER_SCOPE_DEFAULT :
@@ -142,13 +159,49 @@ HRESULT BeginScopeDetection(ScopeDetection& state, BA_ONDETECTBEGIN_RESULTS& res
     return S_OK;
 }
 
-HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID results, LPVOID context)
+HRESULT SetupWindowMessage(ScopeDetection& state, const BA_FUNCTIONS_WNDPROC_ARGS& args, BA_FUNCTIONS_WNDPROC_RESULTS& results)
 {
-    if (message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED) {
-        return S_OK;
+    if (!state.attentionMessage || args.hWnd != state.setupWindow) {
+        return E_NOTIMPL;
+    }
+    if (args.uMsg == WM_SHOWWINDOW && args.wParam) {
+        // WixStdBA has not completed showing the window while this message is dispatched.
+        PostMessageW(args.hWnd, state.attentionMessage, 0, 0);
+    }
+    if (args.uMsg != state.attentionMessage) {
+        return E_NOTIMPL;
     }
 
+    results.fProcessed = TRUE;
+    results.lResult = 0;
+    if (IsWindowVisible(args.hWnd)) {
+        state.attentionMessage = 0;
+        if (GetForegroundWindow() != args.hWnd && !SetForegroundWindow(args.hWnd)) {
+            FLASHWINFO flash{sizeof(flash), args.hWnd, FLASHW_TRAY, 3, 0};
+            FlashWindowEx(&flash);
+            state.engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"Windows did not activate Updater Setup. Requested taskbar attention.");
+        }
+    }
+    return S_OK;
+}
+
+HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID results, LPVOID context)
+{
     auto& state = *static_cast<ScopeDetection*>(context);
+    if (message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED) {
+        if (state.attentionMessage) {
+            state.setupWindow = static_cast<const BA_FUNCTIONS_ONTHEMELOADED_ARGS*>(args)->hWnd;
+            if (IsWindowVisible(state.setupWindow)) {
+                PostMessageW(state.setupWindow, state.attentionMessage, 0, 0);
+            }
+        }
+        return S_OK;
+    }
+    if (message == BA_FUNCTIONS_MESSAGE_WNDPROC) {
+        return SetupWindowMessage(state, *static_cast<const BA_FUNCTIONS_WNDPROC_ARGS*>(args),
+            *static_cast<BA_FUNCTIONS_WNDPROC_RESULTS*>(results));
+    }
+
     if (message == BA_FUNCTIONS_MESSAGE_ONDETECTBEGIN) {
         return BeginScopeDetection(state, *static_cast<BA_ONDETECTBEGIN_RESULTS*>(results));
     }
@@ -188,7 +241,12 @@ HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID res
 extern "C" __declspec(dllexport) HRESULT WINAPI BAFunctionsCreate(
     const BA_FUNCTIONS_CREATE_ARGS* args, BA_FUNCTIONS_CREATE_RESULTS* results)
 {
-    detection = {args->pEngine, false, BOOTSTRAPPER_SCOPE_DEFAULT};
+    const auto* command = args->pCommand;
+    const bool showAttention = command && command->display == BOOTSTRAPPER_DISPLAY_FULL &&
+        command->action == BOOTSTRAPPER_ACTION_INSTALL &&
+        ReadScopeOverride(*args->pEngine).scope != BOOTSTRAPPER_SCOPE_DEFAULT;
+    const UINT attentionMessage = showAttention ? RegisterWindowMessageW(L"Dlugosz.Updater.SetupAttention.v1") : 0;
+    detection = {args->pEngine, false, BOOTSTRAPPER_SCOPE_DEFAULT, attentionMessage, nullptr};
     results->pfnBAFunctionsProc = DetectScope;
     results->pvBAFunctionsProcContext = &detection;
     return S_OK;

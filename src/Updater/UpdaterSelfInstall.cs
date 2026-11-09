@@ -139,7 +139,13 @@ internal static class UpdaterSelfInstall
                 ? WaitHandle.WaitAny([ready, cancellationToken.WaitHandle], waitTime) == 0
                 : ready.WaitOne(waitTime));
             cancellationToken.ThrowIfCancellationRequested();
-            started = workerReady && !process!.HasExited && accepted.Set();
+            if (workerReady && !process!.HasExited)
+            {
+                // The Updater window can still pass its foreground permission before exiting.
+                if (manual)
+                    AllowSetForegroundWindow((uint)process.Id);
+                started = accepted.Set();
+            }
             if (!started)
                 throw new UpdateException("Couldn’t start Updater Setup. Use Download… to save Setup.");
         }
@@ -180,7 +186,7 @@ internal static class UpdaterSelfInstall
             resumeArguments.AddRange(["--scope", args[9]]);
         if (args.Length == 15)
             resumeArguments.AddRange(args[12..]);
-        if (!Program.TryReadArguments([.. resumeArguments], out _, out _, out _, out _, out _))
+        if (!Program.TryReadArguments([.. resumeArguments], out _, out _, out _, out var anchor, out _))
             return 2;
 
         string originalPath = args[10];
@@ -210,7 +216,7 @@ internal static class UpdaterSelfInstall
                 try
                 {
                     using var lease = File.Open(Path.Combine(stage, LeaseName), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                    result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual);
+                    result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual, anchor);
                 }
                 catch (Win32Exception error) when (IsSetupCanceled(error.NativeErrorCode)) { result = SetupResult.Canceled; }
                 catch (Exception error) when (IsHandoffError(error) || error is FormatException) { result = SetupResult.Failed; }
@@ -290,7 +296,8 @@ internal static class UpdaterSelfInstall
         };
     }
 
-    private static SetupResult Install(string stage, Installation installed, Version previous, Version target, long size, byte[] digest, bool manual)
+    private static SetupResult Install(string stage, Installation installed, Version previous, Version target, long size, byte[] digest,
+        bool manual, BrowserAnchor? anchor)
     {
         var active = ReadInstallation(installed.Scope);
         if (active is null || !PathsMatch(active.Path, installed.Path) || active.Version != previous ||
@@ -311,6 +318,11 @@ internal static class UpdaterSelfInstall
         using var process = Process.Start(command);
         if (process is null)
             return SetupResult.Failed;
+        if (manual)
+        {
+            AllowSetForegroundWindow((uint)process.Id);
+            YieldForegroundAbout(anchor, GetForegroundWindow());
+        }
         process.WaitForExit();
 
         var replacement = ReadInstallation(installed.Scope);
@@ -323,6 +335,29 @@ internal static class UpdaterSelfInstall
     // Burn can return a Win32 status directly or as an HRESULT.
     private static bool IsSetupCanceled(int code) =>
         code is 1223 or 1602 or unchecked((int)0x800704C7) or unchecked((int)0x80070642);
+
+    internal static void YieldForegroundAbout(BrowserAnchor? anchor, nint foreground)
+    {
+        if (anchor is not BrowserAnchor about || foreground != about.Window || !BrowserPlacement.TryReadAnchor(about, out _))
+            return;
+
+        // Burn starts a separate UI process. Make space only when the original
+        // About window still has focus, without moving it or activating another app.
+        const int bottom = 1;
+        const uint noSize = 0x0001, noMove = 0x0002, noActivate = 0x0010, noOwnerZOrder = 0x0200, asyncWindowPos = 0x4000;
+        SetWindowPos(about.Window, bottom, 0, 0, 0, 0, noSize | noMove | noActivate | noOwnerZOrder | asyncWindowPos);
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 
     private static bool IsApprovedSetup(FileStream file, long size, byte[] digest, Version target)
     {
