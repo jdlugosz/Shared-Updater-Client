@@ -29,6 +29,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("The machine installation ID takes precedence over the user ID", () => RunSync(CheckInstallationIdPrecedence)),
     ("HTTP response size and content type bounds", RejectInvalidHttpAsync),
     ("Verified download preserves Windows Internet origin", VerifyDownloadAsync),
+    ("Verified download history matches the exact artifact bytes across sessions", () => RunSync(CheckDownloadHistory)),
     ("Install authenticates and extracts a Launcher ZIP", VerifyInstallerArchiveAsync),
     ("Installer extraction rejects unsafe entries", RejectUnsafeInstallerArchiveAsync),
     ("Unverified downloads leave no files", RejectInvalidDownloadsAsync),
@@ -81,6 +82,9 @@ static void ReadFeed()
     var artifact = feed.Artifacts.Single();
 
     Require(feed.Suite == "launcher" && feed.Revision == "example-001", "Feed identity and revision.");
+    Require(feed.Title == "Launcher" && artifact.DisplayTitle == "Launcher" &&
+        (artifact with { Title = "Launcher for x64 users" }).DisplayTitle == "Launcher for x64 users",
+        "Use the suite title and remove only the server's exact version and platform suffix.");
     Require(artifact is { Package: "launcher", Kind: "installer", Build: "example-build-001", Version: "1.0",
         Platform: "windows-x64", MediaType: "application/octet-stream", Size: 1234 }, "Artifact identity and size.");
     Require(artifact.InformationUri.AbsoluteUri == "https://example.invalid/launcher", "Information URL.");
@@ -187,6 +191,12 @@ static void MatchInstalled()
         !UpdatePolicy.IsInstalled(artifact, installed, "windows-arm64"), "Companions and foreign platforms do not match.");
     Require(UpdatePolicy.IsInstalled(artifact with { Platform = "any" }, installed, "windows-arm64"),
         "An any-platform artifact can match.");
+    var newer = installed with { Version = "1.0.1" };
+    Require(UpdatePolicy.IsOlder(artifact, newer, "windows-x64") &&
+        !UpdatePolicy.IsOlder(artifact, newer, "windows-arm64") &&
+        !UpdatePolicy.IsOlder(artifact, installed, "windows-x64") &&
+        !UpdatePolicy.IsOlder(artifact, newer with { Package = UpdatePolicy.UpdaterPackage }, "windows-x64"),
+        "Only an older version for the same package and applicable platform is marked older.");
 }
 
 static void ChooseUpdaterUpgrade()
@@ -326,6 +336,11 @@ static void CheckArguments()
     Require(SharedUpdater.Program.TryReadArguments([UpdaterSelfInstall.ResumeArgument, "Launcher", "--scope", "machine"],
         out suite, out manual, out scope, out anchor, out resuming) && suite == "launcher" && !manual && resuming &&
         scope == InstallScope.Machine && anchor is null, "The installer resumes the original automatic check and scope.");
+    Require(SharedUpdater.Program.TryReadArguments(
+        [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--scope", "machine", "--anchor", "123", "456"],
+        out suite, out manual, out scope, out anchor, out resuming) && suite == "launcher" && manual && resuming &&
+        scope == InstallScope.Machine && anchor == new BrowserAnchor(123, 456),
+        "Manual Setup reopens the original manual check with its application scope and About anchor.");
     foreach (var args in new string[][] {
         ["Launcher", "--anchor", "123", "456"],
         ["Launcher", "--check", "--anchor", "123"],
@@ -333,9 +348,40 @@ static void CheckArguments()
         ["Launcher", "--check", "--anchor", "123", "0"],
         ["Launcher", "--check", "--anchor", "123", "456", "--anchor", "1", "2"],
         [UpdaterSelfInstall.ResumeArgument, "Launcher", "--check"],
+        [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--check"],
     })
     {
         Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _), "Invalid invocation arguments.");
+    }
+}
+
+static void CheckDownloadHistory()
+{
+    var artifact = Parse(FeedFixture()).Artifacts.Single();
+    var folder = Directory.CreateTempSubdirectory("Dlugosz-Updater-History-");
+    try
+    {
+        string journal = Path.Combine(folder.FullName, "Downloads.jsonl");
+        string destination = Path.Combine(folder.FullName, "Example panels.zip");
+        var history = DownloadHistory.Load(out var readFailed, journal);
+        Require(!readFailed && history.Find(artifact) is null, "A missing journal is an empty history.");
+        var time = new DateTimeOffset(2026, 11, 9, 12, 0, 0, TimeSpan.Zero);
+        Require(history.TryRecord(artifact, destination, time), "Record a completed save.");
+        File.AppendAllText(journal, "{unfinished");
+        string newest = Path.Combine(folder.FullName, "Saved again.zip");
+        Require(history.TryRecord(artifact, newest, time.AddMinutes(1)), "Append after a partial record.");
+        history = DownloadHistory.Load(out readFailed, journal);
+        Require(!readFailed && history.Find(artifact) is { } saved &&
+            saved.Path == newest && saved.CompletedUtc == time.AddMinutes(1),
+            "Recover valid records and remember the newest save even after a file moves.");
+        Require(history.Find(artifact with { Title = "Renamed title" }) is not null &&
+            history.Find(artifact with { Sha256 = SHA256.HashData([1]) }) is null &&
+            history.Find(artifact with { Id = new Uri("https://example.invalid/other-artifact") }) is null,
+            "History matches both immutable artifact ID and digest, independent of presentation metadata.");
+    }
+    finally
+    {
+        folder.Delete(recursive: true);
     }
 }
 

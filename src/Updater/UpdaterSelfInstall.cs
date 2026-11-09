@@ -16,7 +16,9 @@ internal static class UpdaterSelfInstall
 {
     internal const string WorkerArgument = "--install-updater-worker";
     internal const string ResumeArgument = "--after-updater-setup";
+    internal const string ResumeManualArgument = "--after-manual-updater-setup";
     private const string CleanupVariable = "DLUGOSZ_UPDATER_COMPLETED_STAGE";
+    private const string ResultVariable = "DLUGOSZ_UPDATER_SETUP_RESULT";
     private const string SetupName = "UpdaterSetup.exe";
     private const string LeaseName = "worker.lock";
     private const long MaximumSetupBytes = 64 * 1024 * 1024;
@@ -24,36 +26,66 @@ internal static class UpdaterSelfInstall
     private static readonly string[] WorkerFiles = ["Updater.dll", "Updater.deps.json", "Updater.runtimeconfig.json"];
     private static readonly string[] StagingFiles = [SetupName, .. WorkerFiles, LeaseName];
 
+    private enum SetupResult { Updated, Canceled, Failed }
+
+    internal static bool CanStart(Artifact artifact) => EligibleTargetVersion(artifact) is not null;
+
     internal static bool TryStart(Artifact artifact, UpdateTransport transport, string suite, InstallScope? applicationScope)
     {
-        if (!UpdaterSetupSignature.Available ||
-            !UpdatePolicy.CanInstallUpdater(artifact, UpdatePolicy.RunningUpdaterVersion, UpdatePolicy.NativePlatform) ||
-            !UpdatePolicy.TryReadNumericVersion(artifact.Version, out var targetVersion) || targetVersion < MinimumScopedSetup)
+        try
+        {
+            PrepareAndStartAsync(artifact, transport, suite, applicationScope, manual: false, anchor: null,
+                CancellationToken.None, progress: null).GetAwaiter().GetResult();
+            return true;
+        }
+        catch (Exception error) when (IsHandoffError(error))
+        {
             return false;
+        }
+    }
+
+    internal static Task StartManualAsync(Artifact artifact, UpdateTransport transport, string suite, InstallScope? applicationScope,
+        BrowserAnchor? anchor, CancellationToken cancellationToken, IProgress<string>? progress = null) =>
+        Task.Run(() => PrepareAndStartAsync(artifact, transport, suite, applicationScope, manual: true, anchor,
+            cancellationToken, progress), cancellationToken);
+
+    private static Version? EligibleTargetVersion(Artifact artifact) =>
+        UpdaterSetupSignature.Available &&
+        UpdatePolicy.CanInstallUpdater(artifact, UpdatePolicy.RunningUpdaterVersion, UpdatePolicy.NativePlatform) &&
+        UpdatePolicy.TryReadNumericVersion(artifact.Version, out var version) && version >= MinimumScopedSetup ? version : null;
+
+    private static async Task PrepareAndStartAsync(Artifact artifact, UpdateTransport transport, string suite,
+        InstallScope? applicationScope, bool manual, BrowserAnchor? anchor, CancellationToken cancellationToken,
+        IProgress<string>? progress)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (EligibleTargetVersion(artifact) is not Version targetVersion)
+            throw new UpdateException("This package isn’t eligible for an in-place Updater upgrade.");
 
         string? stage = null;
         bool started = false;
         try
         {
             if (!CanRunPrivateWorker())
-                return false;
+                throw new UpdateException("Open the Updater without administrator privileges to start Setup.");
             var installed = ReadInstallation(InstallScope.User) ?? ReadInstallation(InstallScope.Machine);
             if (installed is null || !PathsMatch(installed.Path, Environment.ProcessPath) ||
                 !UpdatePolicy.TryReadNumericVersion(UpdatePolicy.RunningUpdaterVersion, out var runningVersion) ||
-                installed.Version != runningVersion || AnotherScopeRegistered(installed.Scope) ||
-                AnotherUpdaterRunning(installed.Path, Environment.ProcessId))
-                return false;
+                installed.Version != runningVersion || AnotherScopeRegistered(installed.Scope))
+                throw new UpdateException("Couldn’t identify a single installed Updater to upgrade. Use Download… to save Setup.");
+            if (AnotherUpdaterRunning(installed.Path, Environment.ProcessId))
+                throw new UpdateException("Close the other Updater windows and try again.");
 
             // Use the muxer from the runtime hosting this framework-dependent application.
             // A detached worker must not hold an executable in the directory MSI replaces.
             string dotnet = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "dotnet.exe"));
             if (!File.Exists(dotnet))
-                return false;
+                throw new UpdateException("Couldn’t find the .NET launcher for Updater Setup. Use Download… to save Setup.");
 
             string root = StagingRoot();
             Directory.CreateDirectory(root);
             if (IsReparsePoint(root))
-                return false;
+                throw new IOException("The Updater staging directory is a reparse point.");
             foreach (var folder in new DirectoryInfo(root).EnumerateDirectories())
                 if (folder.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-1))
                     TryRemoveStage(folder.FullName);
@@ -61,16 +93,22 @@ internal static class UpdaterSelfInstall
             stage = Path.Combine(root, Guid.NewGuid().ToString("N"));
             CreatePrivateStage(stage);
             if (IsReparsePoint(stage))
-                return false;
+                throw new IOException("The Updater staging directory is a reparse point.");
             using var lease = new FileStream(Path.Combine(stage, LeaseName), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             string setup = Path.Combine(stage, SetupName);
-            using (var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5)))
-                transport.DownloadAsync(artifact, setup, deadline.Token).GetAwaiter().GetResult();
+            progress?.Report($"Downloading Updater Client {artifact.Version}…");
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                deadline.CancelAfter(TimeSpan.FromMinutes(5));
+                await transport.DownloadAsync(artifact, setup, deadline.Token).ConfigureAwait(false);
+            }
 
             // Never start a worker for a payload the parent could not authenticate.
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report("Verifying the Updater Setup publisher…");
             using (var verified = File.Open(setup, FileMode.Open, FileAccess.Read, FileShare.Read))
                 if (!IsApprovedSetup(verified, artifact.Size, artifact.Sha256, targetVersion))
-                    return false;
+                    throw new UpdateException("Couldn’t verify the Updater Setup publisher or version. Use Download… to save Setup for review.");
 
             foreach (string file in WorkerFiles)
                 File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(stage, file));
@@ -81,15 +119,37 @@ internal static class UpdaterSelfInstall
                 ScopeArgument(installed.Scope), runningVersion.ToString(), targetVersion.ToString(), Convert.ToHexString(artifact.Sha256),
                 artifact.Size.ToString(CultureInfo.InvariantCulture), suite, applicationScope is { } appScope ? ScopeArgument(appScope) : "-",
                 installed.Path);
+            if (manual)
+            {
+                worker.ArgumentList.Add(ResumeManualArgument);
+                if (anchor is BrowserAnchor about)
+                {
+                    worker.ArgumentList.Add("--anchor");
+                    worker.ArgumentList.Add(unchecked((nuint)about.Window).ToString(CultureInfo.InvariantCulture));
+                    worker.ArgumentList.Add(about.ProcessId.ToString(CultureInfo.InvariantCulture));
+                }
+            }
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, WorkerEvent(stage, "Ready"));
             using var accepted = new EventWaitHandle(false, EventResetMode.ManualReset, WorkerEvent(stage, "Accepted"));
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report("Starting Updater Setup…");
             using var process = Process.Start(worker);
-            started = process is not null && ready.WaitOne(TimeSpan.FromSeconds(5)) && !process.HasExited && accepted.Set();
-            return started;
+            var waitTime = TimeSpan.FromSeconds(5);
+            bool workerReady = process is not null && (cancellationToken.CanBeCanceled
+                ? WaitHandle.WaitAny([ready, cancellationToken.WaitHandle], waitTime) == 0
+                : ready.WaitOne(waitTime));
+            cancellationToken.ThrowIfCancellationRequested();
+            started = workerReady && !process!.HasExited && accepted.Set();
+            if (!started)
+                throw new UpdateException("Couldn’t start Updater Setup. Use Download… to save Setup.");
         }
-        catch (Exception error) when (IsHandoffError(error))
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return false;
+            throw new UpdateException("The Updater Setup download timed out.");
+        }
+        catch (Exception error) when (IsHandoffError(error) && error is not (UpdateException or OperationCanceledException))
+        {
+            throw new UpdateException("Couldn’t prepare Updater Setup. Use Download… to save Setup.");
         }
         finally
         {
@@ -101,7 +161,7 @@ internal static class UpdaterSelfInstall
     internal static int RunWorker(string[] args)
     {
         string stage = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-        if (args.Length != 11 ||
+        if (args.Length is not (11 or 12 or 15) ||
             !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out int parentId) || parentId <= 0 ||
             !long.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out long parentStart) || parentStart <= 0 ||
             ParseScope(args[3]) is not { } scope ||
@@ -109,52 +169,73 @@ internal static class UpdaterSelfInstall
             !UpdatePolicy.TryReadNumericVersion(args[5], out var target) || target <= previous || target < MinimumScopedSetup ||
             !long.TryParse(args[7], NumberStyles.None, CultureInfo.InvariantCulture, out long size) || size is <= 0 or > MaximumSetupBytes ||
             !Protocol.IsIdentifier(args[8], suite: true) || (args[9] != "-" && ParseScope(args[9]) is null) ||
-            !Path.IsPathFullyQualified(args[10]))
+            !Path.IsPathFullyQualified(args[10]) ||
+            (args.Length > 11 && args[11] != ResumeManualArgument) ||
+            (args.Length == 15 && args[12] != "--anchor"))
+            return 2;
+
+        bool manual = args.Length > 11;
+        var resumeArguments = new List<string> { manual ? ResumeManualArgument : ResumeArgument, args[8] };
+        if (args[9] != "-")
+            resumeArguments.AddRange(["--scope", args[9]]);
+        if (args.Length == 15)
+            resumeArguments.AddRange(args[12..]);
+        if (!Program.TryReadArguments([.. resumeArguments], out _, out _, out _, out _, out _))
             return 2;
 
         string originalPath = args[10];
         bool privateStage = false;
+        bool accepted = false;
         try
         {
             if (!CanRunPrivateWorker() || !IsWorkerStage(stage))
                 return 1;
             privateStage = true;
-            if (!AcceptHandoff(stage) || !ParentExited(parentId, parentStart))
+            accepted = AcceptHandoff(stage);
+            if (!accepted)
                 return 1;
+            if (!ParentExited(parentId, parentStart))
+                throw new UpdateException("Close the Updater window before trying Setup again.");
 
             // Serialize setup attempts even when more than one suite has a check in flight.
             using var gate = new Mutex(false, GateName(originalPath));
             if (!AcquireGate(gate, TimeSpan.FromMinutes(5)))
-                return 1;
+                throw new UpdateException("Another Updater Setup is busy. Try again after it closes.");
             try
             {
                 var installation = ReadInstallation(scope);
                 if (installation is null || installation.Version < previous || !PathsMatch(installation.Path, originalPath))
-                    return 1;
-                bool updated;
+                    throw new UpdateException("Couldn’t find the installed Updater after closing it. Run Setup from the Updater information page.");
+                SetupResult result;
                 try
                 {
                     using var lease = File.Open(Path.Combine(stage, LeaseName), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                    updated = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]));
+                    result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual);
                 }
-                catch (Exception error) when (IsHandoffError(error) || error is FormatException) { updated = false; }
+                catch (Win32Exception error) when (IsSetupCanceled(error.NativeErrorCode)) { result = SetupResult.Canceled; }
+                catch (Exception error) when (IsHandoffError(error) || error is FormatException) { result = SetupResult.Failed; }
 
                 var active = ReadInstallation(scope);
                 if (active is null || active.Version < previous || !PathsMatch(active.Path, originalPath))
-                    return 1;
-                var resume = ProcessCommand(active.Path, ResumeArgument, args[8]);
-                if (args[9] != "-")
-                {
-                    resume.ArgumentList.Add("--scope");
-                    resume.ArgumentList.Add(args[9]);
-                }
+                    throw new UpdateException("Couldn’t reopen the Updater after Setup. Run Setup from the Updater information page.");
+                var resume = ProcessCommand(active.Path, [.. resumeArguments]);
                 resume.Environment[CleanupVariable] = Path.GetFileName(stage);
-                using var process = Process.Start(resume);
-                return updated && process is not null ? 0 : 1;
+                if (manual)
+                    resume.Environment[ResultVariable] = result.ToString();
+                using var process = Process.Start(resume) ??
+                    throw new UpdateException("Couldn’t reopen the Updater after Setup. Choose Check now in your app to try again.");
+                return result == SetupResult.Updated ? 0 : 1;
             }
             finally { gate.ReleaseMutex(); }
         }
-        catch (Exception error) when (IsHandoffError(error)) { return 1; }
+        catch (Exception error) when (IsHandoffError(error))
+        {
+            if (manual && accepted)
+                MessageBox.Show(error is UpdateException ? error.Message :
+                    "Couldn’t reopen the Updater after Setup. Choose Check now in your app to try again.",
+                    "Shared Updater", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
         finally
         {
             // The framework keeps the worker DLL mapped until exit. The resumed check
@@ -196,31 +277,52 @@ internal static class UpdaterSelfInstall
             Thread.Sleep(50);
     }
 
-    private static bool Install(string stage, Installation installed, Version previous, Version target, long size, byte[] digest)
+    internal static string? ReadResumeNotice()
+    {
+        string? result = Environment.GetEnvironmentVariable(ResultVariable);
+        Environment.SetEnvironmentVariable(ResultVariable, null);
+        return result switch
+        {
+            nameof(SetupResult.Updated) => "Updater Client was upgraded.",
+            nameof(SetupResult.Canceled) => "Updater Setup was canceled.",
+            nameof(SetupResult.Failed) => "Updater Setup couldn’t complete. Use Download… to save Setup or try again.",
+            _ => null,
+        };
+    }
+
+    private static SetupResult Install(string stage, Installation installed, Version previous, Version target, long size, byte[] digest, bool manual)
     {
         var active = ReadInstallation(installed.Scope);
         if (active is null || !PathsMatch(active.Path, installed.Path) || active.Version != previous ||
             AnotherScopeRegistered(installed.Scope) || AnotherUpdaterRunning(installed.Path, 0))
-            return false;
+            return SetupResult.Failed;
 
         string setup = Path.Combine(stage, SetupName);
         using var file = File.Open(setup, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (!IsApprovedSetup(file, size, digest, target))
-            return false;
+            return SetupResult.Failed;
 
         // Only this private, still-locked copy has passed both the digest and signer checks.
         File.Delete(setup + ":Zone.Identifier");
         string scope = installed.Scope == InstallScope.Machine ? "PerMachine" : "PerUser";
-        var command = ProcessCommand(setup, "/passive", "/norestart", $"UpdaterUpgradeScope={scope}");
+        var command = ProcessCommand(setup, "/norestart", $"UpdaterUpgradeScope={scope}");
+        if (!manual)
+            command.ArgumentList.Insert(0, "/passive");
         using var process = Process.Start(command);
         if (process is null)
-            return false;
+            return SetupResult.Failed;
         process.WaitForExit();
 
         var replacement = ReadInstallation(installed.Scope);
-        return process.ExitCode == 0 && replacement is not null &&
-            PathsMatch(replacement.Path, installed.Path) && replacement.Version == target && replacement.Version > previous;
+        if (process.ExitCode == 0 && replacement is not null && PathsMatch(replacement.Path, installed.Path) &&
+            replacement.Version == target && replacement.Version > previous)
+            return SetupResult.Updated;
+        return IsSetupCanceled(process.ExitCode) ? SetupResult.Canceled : SetupResult.Failed;
     }
+
+    // Burn can return a Win32 status directly or as an HRESULT.
+    private static bool IsSetupCanceled(int code) =>
+        code is 1223 or 1602 or unchecked((int)0x800704C7) or unchecked((int)0x80070642);
 
     private static bool IsApprovedSetup(FileStream file, long size, byte[] digest, Version target)
     {

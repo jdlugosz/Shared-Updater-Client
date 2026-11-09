@@ -31,7 +31,8 @@ internal static class Program
         {
             if (resuming)
                 UpdaterSelfInstall.CleanAfterResume();
-            return Run(suite, manual, scope, anchor, resuming);
+            string? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
+            return Run(suite, manual, scope, anchor, resuming, resumeNotice);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException)
         {
@@ -41,7 +42,7 @@ internal static class Program
         }
     }
 
-    private static int Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming)
+    private static int Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming, string? resumeNotice)
     {
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
@@ -69,7 +70,7 @@ internal static class Program
             }
             catch (UpdateException failure)
             {
-                if (manual && RetryManualCheck(failure))
+                if (manual && RetryManualCheck(failure, resumeNotice))
                     continue;
                 if (!manual)
                     WindowsSettings.RecordAutomaticRetry(suite,
@@ -98,7 +99,8 @@ internal static class Program
         if (presentation == UpdatePresentation.LauncherSetup)
             return OpenLauncherSetup(transport, upgrade!);
         if (presentation == UpdatePresentation.PackageList)
-            PackageBrowser.Show(feed, transport, settings, anchor);
+            PackageBrowser.Show(feed, transport, settings, anchor, scope,
+                showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice);
         return 0;
     }
 
@@ -142,15 +144,16 @@ internal static class Program
         }
     }
 
-    private static bool RetryManualCheck(UpdateException failure)
+    private static bool RetryManualCheck(UpdateException failure, string? resumeNotice)
     {
         var retry = new TaskDialogButton("&Retry");
         var dismiss = new TaskDialogButton("&Dismiss");
+        string setupResult = resumeNotice is null ? "" : $"{resumeNotice}\n\n";
         return TaskDialog.ShowDialog(new TaskDialogPage
         {
             Caption = "Shared Updater",
             Heading = "Could not check for updates",
-            Text = $"{failure.Message}\n\nChoose Retry to check again, or Dismiss to check later.",
+            Text = $"{setupResult}{failure.Message}\n\nChoose Retry to check again, or Dismiss to check later.",
             Icon = TaskDialogIcon.Warning,
             AllowCancel = true,
             Buttons = { retry, dismiss },
@@ -161,11 +164,12 @@ internal static class Program
     internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
         out BrowserAnchor? anchor, out bool resuming)
     {
-        resuming = args.FirstOrDefault() == UpdaterSelfInstall.ResumeArgument;
+        string? mode = args.FirstOrDefault();
+        resuming = mode is UpdaterSelfInstall.ResumeArgument or UpdaterSelfInstall.ResumeManualArgument;
+        manual = mode == UpdaterSelfInstall.ResumeManualArgument;
         if (resuming)
             args = args[1..];
         suite = args.Length == 0 ? "" : args[0].ToLowerInvariant();
-        manual = false;
         scope = null;
         anchor = null;
         if (!Protocol.IsIdentifier(suite, suite: true) ||
@@ -174,7 +178,7 @@ internal static class Program
 
         for (var index = 1; index < args.Length; index++)
         {
-            if (args[index] == "--check" && !manual)
+            if (args[index] == "--check" && !manual && !resuming)
             {
                 manual = true;
             }
@@ -205,7 +209,7 @@ internal static class Program
             }
         }
 
-        return (anchor is null || manual) && (!resuming || !manual);
+        return anchor is null || manual;
     }
 
     private static void ShowError(string message) =>

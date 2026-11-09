@@ -10,9 +10,15 @@ namespace SharedUpdater;
 internal sealed class PackageBrowser : Form
 {
     private const string VersionIcon = "ⓘ";
+    private enum RowMarker { None, Installed, Older, Downloaded }
+
     private readonly UpdateTransport transport;
     private readonly AtomFeed feed;
     private readonly SuiteRegistration? registration;
+    private readonly InstallScope? applicationScope;
+    private readonly BrowserAnchor? anchor;
+    private readonly DownloadHistory history;
+    private readonly bool historyReadFailed;
     private readonly string? runningUpdaterVersion = UpdatePolicy.RunningUpdaterVersion;
     private readonly Artifact? updaterUpgrade;
     private readonly Font upgradeFont;
@@ -44,34 +50,40 @@ internal sealed class PackageBrowser : Form
     private bool setupRunning;
     private bool showUpdaterArtifacts;
 
-    internal static void Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor)
+    internal static void Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
+        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null)
     {
-        using var browser = new PackageBrowser(feed, transport, settings);
+        using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice);
         if (anchor is BrowserAnchor about)
             BrowserPlacement.Attach(browser, about);
         browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
     }
 
-    private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings)
+    private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
+        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null)
     {
         this.transport = transport;
         this.feed = feed;
         registration = settings.Registration;
+        this.applicationScope = applicationScope;
+        this.anchor = anchor;
+        this.showUpdaterArtifacts = showUpdaterArtifacts;
+        history = DownloadHistory.Load(out historyReadFailed);
         updaterUpgrade = UpdatePolicy.FindUpdaterUpgrade(feed, runningUpdaterVersion, UpdatePolicy.NativePlatform);
         track = settings.Track;
         upgradeFont = new Font(packages.Font, FontStyle.Bold);
-        Text = $"Updates for {feed.Suite}";
+        Text = $"Updates for {feed.Title}";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
         ClientSize = new Size(850, 440);
         MinimumSize = new Size(560, 300);
 
-        packages.Columns.Add("Title", 295);
-        packages.Columns.Add("Version", 95);
-        packages.Columns.Add("Platform", 125);
-        packages.Columns.Add("Track", 105);
-        packages.Columns.Add("Package", 180);
+        packages.Columns.Add("Title", 235);
+        packages.Columns.Add("Version", 85);
+        packages.Columns.Add("Platform", 112);
+        packages.Columns.Add("Track", 85);
+        packages.Columns.Add("Status", 126);
         packages.DrawColumnHeader += (_, e) => DrawColumnHeader(e);
         packages.DrawItem += (_, e) => e.DrawDefault = true;
         packages.DrawSubItem += (_, e) => e.DrawDefault = true;
@@ -85,7 +97,7 @@ internal sealed class PackageBrowser : Form
             Text = registration is null ? "Installed version unavailable" : $"Installed version {registration.Version}",
             UseMnemonic = false, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0)
         };
-        var trackLabel = new Label { Text = "&Track", AutoSize = true, Anchor = AnchorStyles.Left };
+        var trackLabel = new Label { Text = "Follow &track", AutoSize = true, Anchor = AnchorStyles.Left };
         var trackPreference = new FlowLayoutPanel
         {
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Left,
@@ -143,6 +155,8 @@ internal sealed class PackageBrowser : Form
                 packages.Focus();
             };
         }
+        if (resumeNotice is not null)
+            status.Text = resumeNotice;
         UpdateButtons();
     }
 
@@ -189,13 +203,19 @@ internal sealed class PackageBrowser : Form
             header.ResumeLayout();
         }
 
+        void UpdateVersionButton()
+        {
+            version.Text = showUpdaterArtifacts ? $"Updater Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
+            version.AccessibleName = showUpdaterArtifacts ? version.Text : reveal;
+            version.AccessibleDescription = showUpdaterArtifacts ? "Hide Updater Client version and packages." : null;
+        }
+
+        UpdateVersionButton();
         header.SizeChanged += (_, _) => FitVersion();
         version.Click += (_, _) =>
         {
             showUpdaterArtifacts = !showUpdaterArtifacts;
-            version.Text = showUpdaterArtifacts ? $"Updater Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
-            version.AccessibleName = showUpdaterArtifacts ? version.Text : reveal;
-            version.AccessibleDescription = showUpdaterArtifacts ? "Hide Updater Client version and packages." : null;
+            UpdateVersionButton();
             FitVersion();
             if (RefreshPackages() is { } selected)
                 SelectPackage(selected);
@@ -225,64 +245,73 @@ internal sealed class PackageBrowser : Form
         int size = packages.DeviceDpi * 16 / 96;
         var images = new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit };
         _ = images.Handle;
-        using var icon = new Bitmap(size, size);
-        images.Images.Add(icon);
-        using (var graphics = Graphics.FromImage(icon))
+        using (var empty = new Bitmap(size, size))
+            images.Images.Add(empty);
+        var muted = SystemInformation.HighContrast ? SystemColors.WindowText : SystemColors.GrayText;
+        AddIcon(SystemInformation.HighContrast ? SystemColors.WindowText : Color.ForestGreen,
+            (graphics, pen) => graphics.DrawLines(pen, [new Point(3, 8), new Point(7, 12), new Point(13, 4)]));
+        AddIcon(muted, (graphics, pen) =>
         {
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.ScaleTransform(size / 16f, size / 16f);
-            using var pen = new Pen(SystemInformation.HighContrast ? SystemColors.WindowText : Color.ForestGreen, 2)
-            {
-                StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
-            };
-            graphics.DrawLines(pen, [new Point(3, 8), new Point(7, 12), new Point(13, 4)]);
-        }
-        images.Images.Add(icon);
+            graphics.DrawEllipse(pen, 2, 2, 12, 12);
+            graphics.DrawLines(pen, [new Point(8, 5), new Point(8, 8), new Point(10, 9)]);
+        });
+        AddIcon(muted, (graphics, pen) =>
+        {
+            graphics.DrawLine(pen, 8, 2, 8, 10);
+            graphics.DrawLines(pen, [new Point(5, 7), new Point(8, 10), new Point(11, 7)]);
+            graphics.DrawLine(pen, 3, 13, 13, 13);
+        });
         packages.SmallImageList = images;
         rowImages?.Dispose();
         rowImages = images;
+
+        void AddIcon(Color color, Action<Graphics, Pen> draw)
+        {
+            using var icon = new Bitmap(size, size);
+            using var graphics = Graphics.FromImage(icon);
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.ScaleTransform(size / 16f, size / 16f);
+            using var pen = new Pen(color, 1.7f)
+            {
+                StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+            };
+            draw(graphics, pen);
+            images.Images.Add(icon);
+        }
     }
 
     private void FitTitleColumn()
     {
         var title = packages.Columns[0];
-        var version = packages.Columns[1];
-        var available = packages.ClientSize.Width - version.Width - packages.DeviceDpi / 5;
-        if (available >= packages.DeviceDpi && available < title.Width)
-            title.Width = available;
+        int otherColumns = packages.Columns.Cast<ColumnHeader>().Skip(1).Sum(column => column.Width);
+        int available = packages.ClientSize.Width - otherColumns - packages.DeviceDpi / 5;
+        if (available < title.Width)
+            title.Width = Math.Max(packages.DeviceDpi, available);
     }
 
     private ListViewItem? RefreshPackages()
     {
         var selection = SelectedArtifact;
         string platform = UpdatePolicy.NativePlatform;
-        var installed = feed.Artifacts.Where(artifact => UpdatePolicy.IsInstalled(artifact, registration, platform))
-            .OrderByDescending(artifact => artifact.Platform == platform).FirstOrDefault();
+        string primary = registration?.Package ?? feed.Suite;
+        var updaterRegistration = runningUpdaterVersion is null ? null :
+            new SuiteRegistration(UpdatePolicy.UpdaterPackage, runningUpdaterVersion, null);
+        var visible = feed.Artifacts.Where(artifact => UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts))
+            .OrderByDescending(artifact => UpdatePolicy.TryReadNumericVersion(artifact.Version, out var version) ? version : null)
+            .ToArray();
         ListViewItem? retainedSelection = null;
         ListViewItem? installedItem = null;
         packages.BeginUpdate();
         try
         {
             packages.Items.Clear();
-            foreach (var artifact in feed.Artifacts)
-            {
-                if (!UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts))
-                    continue;
-                bool isInstalled = artifact == installed;
-                var item = new ListViewItem(
-                    [artifact.Title, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), artifact.Package],
-                    isInstalled ? 1 : 0)
-                {
-                    Tag = artifact,
-                    ToolTipText = artifact.Title + (isInstalled ? "\r\nCurrently installed" : "") +
-                        (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}")
-                };
-                packages.Items.Add(item);
-                if (isInstalled)
-                    installedItem = item;
-                if (artifact == selection)
-                    retainedSelection = item;
-            }
+            packages.Groups.Clear();
+            AddGroup(feed.Title, visible.Where(artifact => artifact.Package == primary && artifact.Package != UpdatePolicy.UpdaterPackage),
+                registration, related: false);
+            AddGroup("Updater Client", visible.Where(artifact => artifact.Package == UpdatePolicy.UpdaterPackage),
+                updaterRegistration, related: false);
+            AddGroup("Related downloads", visible.Where(artifact => artifact.Package != primary && artifact.Package != UpdatePolicy.UpdaterPackage),
+                null, related: true);
         }
         finally
         {
@@ -291,7 +320,51 @@ internal sealed class PackageBrowser : Form
 
         var upgrade = MarkUpdateChoices();
         return retainedSelection ?? upgrade ?? installedItem ?? (packages.Items.Count == 0 ? null : packages.Items[0]);
+
+        void AddGroup(string title, IEnumerable<Artifact> artifacts, SuiteRegistration? packageRegistration, bool related)
+        {
+            var rows = artifacts.ToArray();
+            if (rows.Length == 0)
+                return;
+            var group = new ListViewGroup(title, HorizontalAlignment.Left);
+            packages.Groups.Add(group);
+            var installed = rows.Where(artifact => UpdatePolicy.IsInstalled(artifact, packageRegistration, platform))
+                .OrderByDescending(artifact => artifact.Platform == platform).FirstOrDefault();
+
+            foreach (var artifact in rows)
+            {
+                var saved = related ? history.Find(artifact) : null;
+                var marker = artifact == installed ? RowMarker.Installed :
+                    UpdatePolicy.IsOlder(artifact, packageRegistration, platform) ? RowMarker.Older :
+                    saved is not null ? RowMarker.Downloaded : RowMarker.None;
+                string markerText = MarkerText(marker);
+                var item = new ListViewItem(
+                    [artifact.DisplayTitle, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), markerText],
+                    (int)marker, group)
+                {
+                    Tag = artifact,
+                    ToolTipText = artifact.Title + (markerText.Length == 0 ? "" : $"\r\n{markerText}") +
+                        (saved is null ? "" : $"\r\nSaved {saved.CompletedUtc.LocalDateTime:g}\r\n{saved.Path}") +
+                        (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}")
+                };
+                if (!SystemInformation.HighContrast && marker is RowMarker.Older or RowMarker.Downloaded)
+                    item.ForeColor = SystemColors.GrayText;
+                packages.Items.Add(item);
+                if (marker == RowMarker.Installed)
+                    installedItem ??= item;
+                if (artifact == selection)
+                    retainedSelection = item;
+            }
+        }
     }
+
+    private static string MarkerText(RowMarker marker) => marker switch
+    {
+        RowMarker.Installed => "Installed",
+        RowMarker.Older => "Older version",
+        RowMarker.Downloaded => "Downloaded before",
+        _ => "",
+    };
 
     private static void SelectPackage(ListViewItem item)
     {
@@ -307,10 +380,14 @@ internal sealed class PackageBrowser : Form
         ListViewItem? updaterChoice = null;
         foreach (ListViewItem item in packages.Items)
         {
-            var id = ((Artifact)item.Tag!).Id;
-            bool applicationUpdate = id == upgrade?.Id;
-            bool updaterUpdate = id == updaterUpgrade?.Id;
-            item.Font = applicationUpdate || updaterUpdate ? upgradeFont : packages.Font;
+            var artifact = (Artifact)item.Tag!;
+            bool applicationUpdate = artifact.Id == upgrade?.Id;
+            bool updaterAvailable = artifact.Id == updaterUpgrade?.Id;
+            bool updaterUpdate = updaterAvailable && UpdaterSelfInstall.CanStart(artifact);
+            bool recommended = applicationUpdate || updaterUpdate;
+            item.Font = recommended ? upgradeFont : packages.Font;
+            item.SubItems[4].Text = recommended ? "Recommended" :
+                updaterAvailable ? "Newer version" : MarkerText((RowMarker)item.ImageIndex);
             if (applicationUpdate)
                 applicationChoice = item;
             if (updaterUpdate)
@@ -321,7 +398,9 @@ internal sealed class PackageBrowser : Form
         {
             status.Text = packages.Items.Count == 0 ? "No packages are available." :
                 chosen is not null ? "Available updates are in bold." :
+                tracks.SelectedIndex < 0 && track?.EndsWith('*') == true ? $"{track} is no longer offered. Choose another track to resume updates." :
                 tracks.SelectedIndex < 0 && tracks.Items.Count > 0 ? "Choose a track to enable automatic application updates." :
+                historyReadFailed ? "Some download history couldn’t be read." :
                 "Select a package to see its information page or download it.";
         }
         return chosen;
@@ -349,12 +428,15 @@ internal sealed class PackageBrowser : Form
         bool ready = transfer is null && SelectedArtifact is not null;
         information.Enabled = ready;
         download.Enabled = ready;
-        bool canInstall = SelectedArtifact is { } artifact && LauncherInstaller.CanInstall(feed.Suite, artifact);
+        bool canInstall = SelectedArtifact is { } artifact && CanInstall(artifact);
         install.Visible = canInstall;
         install.Enabled = ready && canInstall;
         cancel.Enabled = transfer is not null && !setupRunning;
         tracks.Enabled = transfer is null && tracks.Items.Count > 0;
     }
+
+    private bool CanInstall(Artifact artifact) =>
+        LauncherInstaller.CanInstall(feed.Suite, artifact) || UpdaterSelfInstall.CanStart(artifact);
 
     private void OpenInformationPage()
     {
@@ -394,7 +476,7 @@ internal sealed class PackageBrowser : Form
     private async Task DownloadSelectedAsync(bool installAfterDownload)
     {
         if (transfer is not null || SelectedArtifact is not { } artifact ||
-            (installAfterDownload && !LauncherInstaller.CanInstall(feed.Suite, artifact)))
+            (installAfterDownload && !CanInstall(artifact)))
             return;
 
         var destination = installAfterDownload ? null : ChooseDownloadPath(artifact);
@@ -405,13 +487,33 @@ internal sealed class PackageBrowser : Form
         transfer = cancellation;
         UpdateButtons();
         cancel.Focus();
-        status.Text = $"Downloading and verifying {artifact.Title}…";
+        status.Text = $"Downloading and verifying {artifact.DisplayTitle} {artifact.Version}…";
         try
         {
             if (destination is not null)
             {
                 await transport.DownloadAsync(artifact, destination, cancellation.Token);
                 status.Text = $"Verified and saved {Path.GetFileName(destination)}.";
+                string primary = registration?.Package ?? feed.Suite;
+                if (artifact.Package != primary && artifact.Package != UpdatePolicy.UpdaterPackage)
+                {
+                    var completed = DateTimeOffset.UtcNow;
+                    if (!await Task.Run(() => history.TryRecord(artifact, destination, completed)))
+                        status.Text += " Download history couldn’t be saved.";
+                    if (RefreshPackages() is { } selection)
+                        SelectPackage(selection);
+                }
+            }
+            else if (artifact.Package == UpdatePolicy.UpdaterPackage)
+            {
+                var progress = new Progress<string>(message =>
+                {
+                    if (transfer == cancellation && !IsDisposed)
+                        status.Text = message;
+                });
+                await UpdaterSelfInstall.StartManualAsync(artifact, transport, feed.Suite, applicationScope, anchor,
+                    cancellation.Token, progress);
+                closeAfterTransfer = true;
             }
             else
             {

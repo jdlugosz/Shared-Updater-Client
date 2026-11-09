@@ -24,7 +24,9 @@ Either command accepts `--scope user` or `--scope machine` to select the suite r
 
 The tests run offline using an Atom feed emitted by the server for its example catalog and controlled HTTP responses. See [DESIGN.md](DESIGN.md) for the integration contract, security model, and remaining milestones.
 
-Select the small **ⓘ** at the top right to show the running Updater Client version and its published packages. Select the version text to hide those packages again. The prerelease Updater follows its own `development` track. When its packages are shown, a newer compatible Setup appears in bold. For a manual upgrade, download the signed Setup, close the Updater window, and run Setup. Supplemental packages such as Launcher example panels can be downloaded for exploration.
+The list groups the application, Updater Client, and related downloads. The Status column identifies installed and older versions, recommended updates, and related files downloaded before. Related downloads can be saved again. After a verified save the client records the artifact ID, SHA-256, and save details in the current user's `%LOCALAPPDATA%\Długosz\Updater\Downloads.jsonl`.
+
+Select the small **ⓘ** at the top right to show the running Updater Client version and its published packages. Select the version text to hide that section again. The prerelease Updater follows its own `development` track. A newer compatible scoped Setup is recommended and offers **Install…**. The Updater verifies Setup, closes so it can be replaced, and reopens the manual check when Setup finishes. You can also download Setup, close the Updater, and run it yourself.
 
 A due automatic check installs an eligible Updater upgrade first, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. Windows may request elevation for an all-users installation.
 

@@ -11,7 +11,7 @@ internal static class UpdatePolicy
     internal const string ScopedUpdaterSetupCapability = "scoped-updater-setup";
     private const string BetaTrack = "beta";
     private const string DevelopmentTrack = "development";
-    private const string UpdaterPackage = "shared-updater";
+    internal const string UpdaterPackage = "shared-updater";
     private const int MaximumUpdaterSetupBytes = 64 * 1024 * 1024;
 
     internal static uint CheckDay(DateTimeOffset now) =>
@@ -108,6 +108,12 @@ internal static class UpdatePolicy
             (TryReadNumericVersion(artifact.Version, out var artifactVersion) &&
              TryReadNumericVersion(installed.Version, out var installedVersion) && artifactVersion == installedVersion);
     }
+
+    internal static bool IsOlder(Artifact artifact, SuiteRegistration? installed, string platform) =>
+        installed is not null && artifact.Package == installed.Package &&
+        (artifact.Platform == platform || artifact.Platform == "any") &&
+        TryReadNumericVersion(artifact.Version, out var offered) &&
+        TryReadNumericVersion(installed.Version, out var current) && offered < current;
 
     internal static Artifact? FindUpgrade(AtomFeed feed, SuiteRegistration? installed, string platform, string? track)
     {

@@ -19,10 +19,23 @@ internal sealed record Artifact(
     long Size,
     byte[] Sha256,
     IReadOnlyList<string> Tracks,
-    IReadOnlyList<string> Requirements);
+    IReadOnlyList<string> Requirements)
+{
+    internal string DisplayTitle
+    {
+        get
+        {
+            string suffix = $" {Version} ({Platform})";
+            return Title.Length > suffix.Length && Title.EndsWith(suffix, StringComparison.Ordinal)
+                ? Title[..^suffix.Length] : Title;
+        }
+    }
+}
 
 internal sealed record AtomFeed(string Suite, string Revision, IReadOnlyList<Artifact> Artifacts)
 {
+    internal string Title { get; init; } = Suite;
+
     private static readonly XNamespace Atom = "http://www.w3.org/2005/Atom";
     private static readonly XNamespace Updater = "https://dlugosz.enterprises/ns/updater/1";
 
@@ -53,7 +66,7 @@ internal sealed record AtomFeed(string Suite, string Revision, IReadOnlyList<Art
             throw new InvalidDataException("The feed describes a different application suite.");
 
         _ = HttpsUri(RequiredText(root, Atom + "id"));
-        _ = RequiredText(root, Atom + "title");
+        var title = RequiredText(root, Atom + "title");
         _ = RequiredText(RequiredElement(root, Atom + "author"), Atom + "name");
         ValidateTimestamp(RequiredText(root, Atom + "updated"));
         var revision = RequiredText(root, Updater + "revision");
@@ -76,7 +89,7 @@ internal sealed record AtomFeed(string Suite, string Revision, IReadOnlyList<Art
             artifacts.Add(artifact);
         }
 
-        return new AtomFeed(suite, revision, artifacts.AsReadOnly());
+        return new AtomFeed(suite, revision, artifacts.AsReadOnly()) { Title = title };
     }
 
     private static Artifact ParseArtifact(XElement entry)
