@@ -16,7 +16,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Automatic Launcher upgrades go straight to Setup when supported", () => RunSync(ChooseUpdatePresentation)),
     ("Beta also follows newer current releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
     ("Updater releases use the running version and their own current track", () => RunSync(ChooseUpdaterUpgrade)),
-    ("The browser hides updater history and keeps application history", () => RunSync(FilterUpdaterHistory)),
+    ("The browser toggles Updater Client entries and keeps application downloads", () => RunSync(FilterUpdaterArtifacts)),
     ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
     ("Known tracks describe the primary package in the manual feed", () => RunSync(CollectTracks)),
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
@@ -224,19 +224,23 @@ static void ChooseUpdaterUpgrade()
             $"Automatic handoff rejects unsupported metadata: {unsupported}");
 }
 
-static void FilterUpdaterHistory()
+static void FilterUpdaterArtifacts()
 {
     var app = Parse(FeedFixture()).Artifacts.Single() with { Tracks = [] };
     var updater = app with { Package = "shared-updater" };
-    Require(UpdatePolicy.IsVisibleInBrowser(app, "1.0.8.0"), "The Launcher archive stays visible.");
-    Require(!UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.7" }, "1.0.8.0") &&
-        !UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.8" }, "1.0.8.0"),
-        "Older and equal updater releases are hidden, including omitted trailing zero components.");
-    Require(UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.9" }, "1.0.8.0"),
-        "A newer updater release stays visible even when untagged.");
-    Require(!UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.9-preview" }, "1.0.8.0") &&
-        !UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.9" }, null),
-        "Unknown updater versions are not treated as newer.");
+    var examples = app with { Package = "launcher-examples", Kind = "examples", Platform = "any" };
+    foreach (var artifact in new[] { app, examples })
+        Require(UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts: false) &&
+            UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts: true),
+            "Application archives and supplemental downloads stay visible in both states.");
+
+    foreach (var version in new[] { "1.0.7", "1.0.8", "1.0.9", "1.0.9-preview" })
+    {
+        var artifact = updater with { Version = version };
+        Require(!UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts: false) &&
+            UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts: true),
+            "The Updater Client reveal toggles every published updater version.");
+    }
 }
 
 static void CheckCadence()

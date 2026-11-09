@@ -42,6 +42,7 @@ internal sealed class PackageBrowser : Form
     private CancellationTokenSource? transfer;
     private bool closeAfterTransfer;
     private bool setupRunning;
+    private bool showUpdaterArtifacts;
 
     internal static void Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor)
     {
@@ -134,7 +135,14 @@ internal sealed class PackageBrowser : Form
         download.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: false);
         install.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: true);
         cancel.Click += (_, _) => transfer?.Cancel();
-        AddPackages();
+        if (RefreshPackages() is { } initial)
+        {
+            Shown += (_, _) =>
+            {
+                SelectPackage(initial);
+                packages.Focus();
+            };
+        }
         UpdateButtons();
     }
 
@@ -143,7 +151,7 @@ internal sealed class PackageBrowser : Form
 
     private TableLayoutPanel CreateHeader(FlowLayoutPanel preferences)
     {
-        const string reveal = "Show Update Client version";
+        const string reveal = "Show Updater Client version and packages";
         var version = new Button
         {
             Text = VersionIcon, AccessibleName = reveal, FlatStyle = FlatStyle.Flat, AutoSize = true,
@@ -169,7 +177,7 @@ internal sealed class PackageBrowser : Form
         {
             int preferred = preferences.GetPreferredSize(Size.Empty).Width + preferences.Margin.Horizontal +
                 version.GetPreferredSize(Size.Empty).Width + version.Margin.Horizontal;
-            bool wrap = version.Text != VersionIcon && preferred > header.ClientSize.Width;
+            bool wrap = showUpdaterArtifacts && preferred > header.ClientSize.Width;
             int row = wrap ? 1 : 0;
             if (header.GetRow(version) == row)
                 return;
@@ -184,9 +192,14 @@ internal sealed class PackageBrowser : Form
         header.SizeChanged += (_, _) => FitVersion();
         version.Click += (_, _) =>
         {
-            version.Text = version.Text == VersionIcon ? $"Update Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
-            version.AccessibleName = version.Text == VersionIcon ? reveal : version.Text;
+            showUpdaterArtifacts = !showUpdaterArtifacts;
+            version.Text = showUpdaterArtifacts ? $"Updater Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
+            version.AccessibleName = showUpdaterArtifacts ? version.Text : reveal;
+            version.AccessibleDescription = showUpdaterArtifacts ? "Hide Updater Client version and packages." : null;
             FitVersion();
+            if (RefreshPackages() is { } selected)
+                SelectPackage(selected);
+            UpdateButtons();
         };
         return header;
     }
@@ -239,41 +252,52 @@ internal sealed class PackageBrowser : Form
             title.Width = available;
     }
 
-    private void AddPackages()
+    private ListViewItem? RefreshPackages()
     {
+        var selection = SelectedArtifact;
         string platform = UpdatePolicy.NativePlatform;
         var installed = feed.Artifacts.Where(artifact => UpdatePolicy.IsInstalled(artifact, registration, platform))
             .OrderByDescending(artifact => artifact.Platform == platform).FirstOrDefault();
         packages.BeginUpdate();
-        foreach (var artifact in feed.Artifacts)
+        try
         {
-            if (!UpdatePolicy.IsVisibleInBrowser(artifact, runningUpdaterVersion))
-                continue;
-            bool isInstalled = artifact == installed;
-            var item = new ListViewItem(
-                [artifact.Title, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), artifact.Package],
-                isInstalled ? 1 : 0)
+            packages.Items.Clear();
+            ListViewItem? retainedSelection = null;
+            ListViewItem? installedItem = null;
+            foreach (var artifact in feed.Artifacts)
             {
-                Tag = artifact,
-                ToolTipText = artifact.Title + (isInstalled ? "\r\nCurrently installed" : "") +
-                    (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}")
-            };
-            packages.Items.Add(item);
-        }
-        packages.EndUpdate();
+                if (!UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts))
+                    continue;
+                bool isInstalled = artifact == installed;
+                var item = new ListViewItem(
+                    [artifact.Title, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), artifact.Package],
+                    isInstalled ? 1 : 0)
+                {
+                    Tag = artifact,
+                    ToolTipText = artifact.Title + (isInstalled ? "\r\nCurrently installed" : "") +
+                        (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}")
+                };
+                packages.Items.Add(item);
+                if (isInstalled)
+                    installedItem = item;
+                if (artifact == selection)
+                    retainedSelection = item;
+            }
 
-        var initial = MarkUpdateChoices() ?? packages.Items.Cast<ListViewItem>().FirstOrDefault(item => item.ImageIndex == 1) ??
-            (packages.Items.Count == 0 ? null : packages.Items[0]);
-        if (initial is not null)
-        {
-            Shown += (_, _) =>
-            {
-                initial.Selected = true;
-                initial.Focused = true;
-                initial.EnsureVisible();
-                packages.Focus();
-            };
+            var upgrade = MarkUpdateChoices();
+            return retainedSelection ?? upgrade ?? installedItem ?? (packages.Items.Count == 0 ? null : packages.Items[0]);
         }
+        finally
+        {
+            packages.EndUpdate();
+        }
+    }
+
+    private static void SelectPackage(ListViewItem item)
+    {
+        item.Selected = true;
+        item.Focused = true;
+        item.EnsureVisible();
     }
 
     private ListViewItem? MarkUpdateChoices()
@@ -293,9 +317,12 @@ internal sealed class PackageBrowser : Form
                 updaterChoice = item;
         }
         var chosen = applicationChoice ?? updaterChoice;
-        status.Text = packages.Items.Count == 0 ? "No packages are available." :
-            chosen is not null ? "Available updates are in bold." :
-            "Select a package to see its information page or download it.";
+        if (transfer is null)
+        {
+            status.Text = packages.Items.Count == 0 ? "No packages are available." :
+                chosen is not null ? "Available updates are in bold." :
+                "Select a package to see its information page or download it.";
+        }
         return chosen;
     }
 

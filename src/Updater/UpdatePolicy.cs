@@ -56,10 +56,8 @@ internal static class UpdatePolicy
     internal static bool CanInstallUpdater(Artifact artifact, string? runningVersion, string platform) =>
         RequiresScopedUpdaterSetup(artifact) && SupportsUpdaterSetup(artifact, runningVersion, platform);
 
-    internal static bool IsVisibleInBrowser(Artifact artifact, string? runningUpdaterVersion) =>
-        artifact.Package != UpdaterPackage ||
-        (TryReadNumericVersion(artifact.Version, out var availableVersion) &&
-         TryReadNumericVersion(runningUpdaterVersion, out var runningVersion) && availableVersion > runningVersion);
+    internal static bool IsVisibleInBrowser(Artifact artifact, bool showUpdaterArtifacts) =>
+        showUpdaterArtifacts || artifact.Package != UpdaterPackage;
 
     private static bool RequiresScopedUpdaterSetup(Artifact artifact) =>
         artifact.Requirements.Count == 1 && artifact.Requirements[0] == ScopedUpdaterSetupCapability;
@@ -72,7 +70,8 @@ internal static class UpdatePolicy
         artifact.MediaType is "application/octet-stream" or "application/vnd.microsoft.portable-executable" &&
         Protocol.IsHttpsUri(artifact.DownloadUri) &&
         artifact.DownloadUri.AbsolutePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
-        IsVisibleInBrowser(artifact, runningVersion);
+        TryReadNumericVersion(artifact.Version, out var availableVersion) &&
+        TryReadNumericVersion(runningVersion, out var installedVersion) && availableVersion > installedVersion;
 
     internal static string[] KnownTracks(AtomFeed feed, SuiteRegistration? installed)
     {
