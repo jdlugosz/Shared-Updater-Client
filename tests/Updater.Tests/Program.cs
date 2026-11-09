@@ -15,6 +15,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
     ("Beta also follows newer current releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
     ("Updater releases use the running version and their own current track", () => RunSync(ChooseUpdaterUpgrade)),
+    ("The browser hides updater history and keeps application history", () => RunSync(FilterUpdaterHistory)),
     ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
     ("Known tracks describe the primary package in the manual feed", () => RunSync(CollectTracks)),
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
@@ -173,13 +174,52 @@ static void ChooseUpdaterUpgrade()
         UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "beta") == launcher,
         "Both updates qualify independently while Launcher follows beta.");
     Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.8.0", "windows-x64") is null,
-        "The same installed version does not qualify and the exact platform takes precedence.");
-    Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.7.0", "windows-arm64") == any,
-        "The any-platform current setup is the fallback.");
+        "The same installed version and the any-platform setup do not qualify.");
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.7.0", "windows-arm64") is null,
+        "An x64 setup does not qualify on another platform.");
     Require(UpdatePolicy.FindUpdaterUpgrade(feed with { Artifacts = [current with { Requirements = ["unknown"] }] },
         "1.0.7.0", "windows-x64") is null, "An incompatible updater is not highlighted.");
     Require(UpdatePolicy.FindUpdaterUpgrade(feed, null, "windows-x64") is null,
         "Unknown running version does not qualify.");
+
+    var scoped = current with { Version = "1.0.9", Requirements = [UpdatePolicy.ScopedUpdaterSetupCapability] };
+    Require(UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, "1.0.7.0", "windows-x64") is null,
+        "The older unscoped Setup still appears manually but is never started automatically.");
+    var scopedFeed = feed with { Artifacts = [launcher, beta, archive, any, scoped] };
+    Require(UpdatePolicy.FindAutomaticUpdaterUpgrade(scopedFeed, "1.0.8.0", "windows-x64") == scoped &&
+        UpdatePolicy.FindUpdaterUpgrade(scopedFeed, "1.0.8.0", "windows-x64") == scoped,
+        "A compatible scoped Setup qualifies for automatic handoff and manual highlighting.");
+    foreach (var unsupported in new[] {
+        scoped with { Version = "1.0.8" },
+        scoped with { Version = "1.0.9-preview" },
+        scoped with { Platform = "any" },
+        scoped with { Platform = "windows-arm64" },
+        scoped with { Tracks = ["beta"] },
+        scoped with { Kind = "documentation" },
+        scoped with { Requirements = [UpdatePolicy.ScopedUpdaterSetupCapability, "unknown"] },
+        scoped with { MediaType = "application/zip" },
+        scoped with { DownloadUri = new Uri("https://example.invalid/setup.msi?name=setup.exe") },
+        scoped with { DownloadUri = new Uri("http://example.invalid/setup.exe") },
+        scoped with { Size = 0 },
+        scoped with { Size = 64 * 1024 * 1024 + 1 },
+    })
+        Require(!UpdatePolicy.CanInstallUpdater(unsupported, "1.0.8.0", "windows-x64"),
+            $"Automatic handoff rejects unsupported metadata: {unsupported}");
+}
+
+static void FilterUpdaterHistory()
+{
+    var app = Parse(FeedFixture()).Artifacts.Single() with { Tracks = [] };
+    var updater = app with { Package = "shared-updater" };
+    Require(UpdatePolicy.IsVisibleInBrowser(app, "1.0.8.0"), "The Launcher archive stays visible.");
+    Require(!UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.7" }, "1.0.8.0") &&
+        !UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.8" }, "1.0.8.0"),
+        "Older and equal updater releases are hidden, including omitted trailing zero components.");
+    Require(UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.9" }, "1.0.8.0"),
+        "A newer updater release stays visible even when untagged.");
+    Require(!UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.9-preview" }, "1.0.8.0") &&
+        !UpdatePolicy.IsVisibleInBrowser(updater with { Version = "1.0.9" }, null),
+        "Unknown updater versions are not treated as newer.");
 }
 
 static void CheckCadence()
@@ -219,20 +259,24 @@ static void CollectTracks()
 static void CheckArguments()
 {
     Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--check", "--scope", "machine", "--anchor", "123", "456"],
-        out var suite, out var manual, out var scope, out var anchor) && suite == "launcher" && manual &&
-        scope == InstallScope.Machine && anchor == new BrowserAnchor(123, 456), "Manual anchor and scope.");
+        out var suite, out var manual, out var scope, out var anchor, out var resuming) && suite == "launcher" && manual &&
+        !resuming && scope == InstallScope.Machine && anchor == new BrowserAnchor(123, 456), "Manual anchor and scope.");
     Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--scope", "user"],
-        out _, out manual, out scope, out anchor) && !manual && scope == InstallScope.User && anchor is null,
+        out _, out manual, out scope, out anchor, out resuming) && !manual && !resuming && scope == InstallScope.User && anchor is null,
         "Automatic invocation remains compatible.");
+    Require(SharedUpdater.Program.TryReadArguments([UpdaterSelfInstall.ResumeArgument, "Launcher", "--scope", "machine"],
+        out suite, out manual, out scope, out anchor, out resuming) && suite == "launcher" && !manual && resuming &&
+        scope == InstallScope.Machine && anchor is null, "The installer resumes the original automatic check and scope.");
     foreach (var args in new string[][] {
         ["Launcher", "--anchor", "123", "456"],
         ["Launcher", "--check", "--anchor", "123"],
         ["Launcher", "--check", "--anchor", "0", "456"],
         ["Launcher", "--check", "--anchor", "123", "0"],
         ["Launcher", "--check", "--anchor", "123", "456", "--anchor", "1", "2"],
+        [UpdaterSelfInstall.ResumeArgument, "Launcher", "--check"],
     })
     {
-        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _), "Invalid anchor arguments.");
+        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _), "Invalid invocation arguments.");
     }
 }
 

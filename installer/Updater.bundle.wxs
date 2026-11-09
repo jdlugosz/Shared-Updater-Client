@@ -5,6 +5,7 @@
           Manufacturer="Długosz"
           Version="$(var.Version)"
           UpgradeCode="$(var.UpgradeCode)">
+    <Variable Name="UpdaterUpgradeScope" Type="string" Value="Default" bal:Overridable="yes" />
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
                                               ThemeFile="$(sys.SOURCEFILEDIR)SetupTheme.xml"

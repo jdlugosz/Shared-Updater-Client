@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -7,8 +8,10 @@ namespace SharedUpdater;
 internal static class UpdatePolicy
 {
     internal const string CurrentTrack = "current";
+    internal const string ScopedUpdaterSetupCapability = "scoped-updater-setup";
     private const string BetaTrack = "beta";
     private const string UpdaterPackage = "shared-updater";
+    private const int MaximumUpdaterSetupBytes = 64 * 1024 * 1024;
 
     internal static uint CheckDay(DateTimeOffset now) =>
         (uint)(now.ToFileTime() / TimeSpan.TicksPerDay);
@@ -34,8 +37,32 @@ internal static class UpdatePolicy
         typeof(UpdatePolicy).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
 
     internal static Artifact? FindUpdaterUpgrade(AtomFeed feed, string? runningVersion, string platform) =>
-        runningVersion is null ? null :
-            FindUpgrade(feed, new SuiteRegistration(UpdaterPackage, runningVersion, null), platform, CurrentTrack);
+        feed.Artifacts.FirstOrDefault(artifact => SupportsUpdaterSetup(artifact, runningVersion, platform) &&
+            (artifact.Requirements.Count == 0 || RequiresScopedUpdaterSetup(artifact)));
+
+    internal static Artifact? FindAutomaticUpdaterUpgrade(AtomFeed feed, string? runningVersion, string platform) =>
+        feed.Artifacts.FirstOrDefault(artifact => CanInstallUpdater(artifact, runningVersion, platform));
+
+    internal static bool CanInstallUpdater(Artifact artifact, string? runningVersion, string platform) =>
+        RequiresScopedUpdaterSetup(artifact) && SupportsUpdaterSetup(artifact, runningVersion, platform);
+
+    internal static bool IsVisibleInBrowser(Artifact artifact, string? runningUpdaterVersion) =>
+        artifact.Package != UpdaterPackage ||
+        (TryReadNumericVersion(artifact.Version, out var availableVersion) &&
+         TryReadNumericVersion(runningUpdaterVersion, out var runningVersion) && availableVersion > runningVersion);
+
+    private static bool RequiresScopedUpdaterSetup(Artifact artifact) =>
+        artifact.Requirements.Count == 1 && artifact.Requirements[0] == ScopedUpdaterSetupCapability;
+
+    private static bool SupportsUpdaterSetup(Artifact artifact, string? runningVersion, string platform) =>
+        artifact.Package == UpdaterPackage && artifact.Kind == "installer" &&
+        platform == "windows-x64" && artifact.Platform == platform &&
+        artifact.Tracks.Contains(CurrentTrack, StringComparer.Ordinal) &&
+        artifact.Size is > 0 and <= MaximumUpdaterSetupBytes &&
+        artifact.MediaType is "application/octet-stream" or "application/vnd.microsoft.portable-executable" &&
+        Protocol.IsHttpsUri(artifact.DownloadUri) &&
+        artifact.DownloadUri.AbsolutePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+        IsVisibleInBrowser(artifact, runningVersion);
 
     internal static string[] KnownTracks(AtomFeed feed, SuiteRegistration? installed)
     {
@@ -92,9 +119,12 @@ internal static class UpdatePolicy
         }
     }
 
-    private static bool TryReadNumericVersion(string text, out Version? version)
+    internal static bool TryReadNumericVersion(string? text, [NotNullWhen(true)] out Version? version)
     {
         version = null;
+        if (text is null)
+            return false;
+
         var parts = text.Split('.');
         if (parts.Length > 4)
             return false;

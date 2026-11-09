@@ -9,9 +9,11 @@ namespace SharedUpdater;
 
 internal sealed class PackageBrowser : Form
 {
+    private const string VersionIcon = "ⓘ";
     private readonly UpdateTransport transport;
     private readonly AtomFeed feed;
     private readonly SuiteRegistration? registration;
+    private readonly string? runningUpdaterVersion = UpdatePolicy.RunningUpdaterVersion;
     private readonly Artifact? updaterUpgrade;
     private readonly Font upgradeFont;
     private string track;
@@ -55,7 +57,7 @@ internal sealed class PackageBrowser : Form
         this.transport = transport;
         this.feed = feed;
         registration = settings.Registration;
-        updaterUpgrade = UpdatePolicy.FindUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion, UpdatePolicy.NativePlatform);
+        updaterUpgrade = UpdatePolicy.FindUpdaterUpgrade(feed, runningUpdaterVersion, UpdatePolicy.NativePlatform);
         track = settings.Track;
         upgradeFont = new Font(packages.Font, FontStyle.Bold);
         Text = $"Updates for {feed.Suite}";
@@ -95,6 +97,7 @@ internal sealed class PackageBrowser : Form
         preferences.Controls.AddRange([installed, trackPreference]);
         packages.HandleCreated += (_, _) => RefreshRowImages(preferences);
         packages.DpiChangedAfterParent += (_, _) => RefreshRowImages(preferences);
+        var header = CreateHeader(preferences);
 
         var actions = new FlowLayoutPanel
         {
@@ -116,12 +119,12 @@ internal sealed class PackageBrowser : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        layout.Controls.Add(preferences, 0, 0);
+        layout.Controls.Add(header, 0, 0);
         layout.Controls.Add(packages, 0, 1);
         layout.Controls.Add(actions, 0, 2);
         layout.Controls.Add(dismiss, 1, 2);
         layout.Controls.Add(status, 0, 3);
-        layout.SetColumnSpan(preferences, 2);
+        layout.SetColumnSpan(header, 2);
         layout.SetColumnSpan(packages, 2);
         layout.SetColumnSpan(status, 2);
         Controls.Add(layout);
@@ -137,6 +140,56 @@ internal sealed class PackageBrowser : Form
 
     private Artifact? SelectedArtifact =>
         packages.SelectedItems.Count == 1 ? (Artifact?)packages.SelectedItems[0].Tag : null;
+
+    private TableLayoutPanel CreateHeader(FlowLayoutPanel preferences)
+    {
+        const string reveal = "Show Update Client version";
+        var version = new Button
+        {
+            Text = VersionIcon, AccessibleName = reveal, FlatStyle = FlatStyle.Flat, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(26, 24),
+            ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SystemColors.GrayText,
+            Anchor = AnchorStyles.Right, UseMnemonic = false
+        };
+        version.FlatAppearance.BorderSize = 0;
+
+        var header = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2, RowCount = 2, Margin = Padding.Empty
+        };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.Controls.Add(preferences, 0, 0);
+        header.Controls.Add(version, 1, 0);
+
+        void FitVersion()
+        {
+            int preferred = preferences.GetPreferredSize(Size.Empty).Width + preferences.Margin.Horizontal +
+                version.GetPreferredSize(Size.Empty).Width + version.Margin.Horizontal;
+            bool wrap = version.Text != VersionIcon && preferred > header.ClientSize.Width;
+            int row = wrap ? 1 : 0;
+            if (header.GetRow(version) == row)
+                return;
+
+            header.SuspendLayout();
+            header.SetColumnSpan(preferences, wrap ? 2 : 1);
+            header.SetColumnSpan(version, wrap ? 2 : 1);
+            header.SetCellPosition(version, new TableLayoutPanelCellPosition(wrap ? 0 : 1, row));
+            header.ResumeLayout();
+        }
+
+        header.SizeChanged += (_, _) => FitVersion();
+        version.Click += (_, _) =>
+        {
+            version.Text = version.Text == VersionIcon ? $"Update Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
+            version.AccessibleName = version.Text == VersionIcon ? reveal : version.Text;
+            FitVersion();
+        };
+        return header;
+    }
 
     private int TitleInset => packages.DeviceDpi * 24 / 96;
 
@@ -194,6 +247,8 @@ internal sealed class PackageBrowser : Form
         packages.BeginUpdate();
         foreach (var artifact in feed.Artifacts)
         {
+            if (!UpdatePolicy.IsVisibleInBrowser(artifact, runningUpdaterVersion))
+                continue;
             bool isInstalled = artifact == installed;
             var item = new ListViewItem(
                 [artifact.Title, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), artifact.Package],
@@ -238,7 +293,7 @@ internal sealed class PackageBrowser : Form
                 updaterChoice = item;
         }
         var chosen = applicationChoice ?? updaterChoice;
-        status.Text = feed.Artifacts.Count == 0 ? "No packages are available." :
+        status.Text = packages.Items.Count == 0 ? "No packages are available." :
             chosen is not null ? "Available updates are in bold." :
             "Select a package to see its information page or download it.";
         return chosen;

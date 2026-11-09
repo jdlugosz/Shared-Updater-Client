@@ -24,7 +24,9 @@ Either command accepts `--scope user` or `--scope machine` to select the suite r
 
 The tests run offline using an Atom feed emitted by the server for its example catalog and controlled HTTP responses. See [DESIGN.md](DESIGN.md) for the integration contract, security model, and remaining milestones.
 
-When the feed offers a newer Shared Updater Client, its row can be bold alongside the application update. The updater follows its own `current` track. To upgrade, download its signed Setup, close the Updater window, and run Setup.
+The package window shows newer Shared Updater Client releases. Select the small **ⓘ** at the top right to reveal the running Update Client version. The Updater follows its own `current` track, and a newer compatible Setup appears in bold alongside the application's update choice. For a manual upgrade, download the signed Setup, close the Updater window, and run Setup.
+
+A due automatic check installs an eligible Updater upgrade before showing the application's packages, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. Windows may request elevation for an all-users installation.
 
 ## Try a feed connection failure
 

@@ -20,9 +20,15 @@ constexpr wchar_t UninstallKey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersio
 struct ScopeDetection {
     IBootstrapperEngine* engine;
     bool foundRelatedBundle;
+    BOOTSTRAPPER_SCOPE requestedScope;
 };
 
 ScopeDetection detection;
+
+struct InstalledScopes {
+    bool machine;
+    bool user;
+};
 
 bool IsInstalledMsi(const wchar_t* productCode, MSIINSTALLCONTEXT context)
 {
@@ -32,21 +38,18 @@ bool IsInstalledMsi(const wchar_t* productCode, MSIINSTALLCONTEXT context)
         && state[0] == L'5';
 }
 
-BOOTSTRAPPER_SCOPE FindStandaloneMsiScope()
+InstalledScopes FindInstalledMsiScopes()
 {
     // The Windows Installer upgrade family also covers installations made directly from the MSI.
-    bool foundPerUser = false;
+    InstalledScopes scopes{};
     wchar_t productCode[39];
     for (DWORD index = 0; MsiEnumRelatedProductsW(MsiUpgradeCode, 0, index, productCode) == ERROR_SUCCESS; ++index) {
-        if (IsInstalledMsi(productCode, MSIINSTALLCONTEXT_MACHINE)) {
-            return BOOTSTRAPPER_SCOPE_PER_MACHINE;
-        }
-
-        foundPerUser |= IsInstalledMsi(productCode, MSIINSTALLCONTEXT_USERUNMANAGED)
+        scopes.machine |= IsInstalledMsi(productCode, MSIINSTALLCONTEXT_MACHINE);
+        scopes.user |= IsInstalledMsi(productCode, MSIINSTALLCONTEXT_USERUNMANAGED)
             || IsInstalledMsi(productCode, MSIINSTALLCONTEXT_USERMANAGED);
     }
 
-    return foundPerUser ? BOOTSTRAPPER_SCOPE_PER_USER : BOOTSTRAPPER_SCOPE_DEFAULT;
+    return scopes;
 }
 
 BOOTSTRAPPER_SCOPE FindRelatedBundleScope(const BA_ONDETECTRELATEDBUNDLE_ARGS& bundle)
@@ -99,7 +102,47 @@ HRESULT SetSetupScope(IBootstrapperEngine& engine, BOOTSTRAPPER_SCOPE scope)
     return engine.SetVariableString(L"SetupUpgradeScope", value, FALSE);
 }
 
-HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID, LPVOID context)
+HRESULT BeginScopeDetection(ScopeDetection& state, BA_ONDETECTBEGIN_RESULTS& results)
+{
+    auto& engine = *state.engine;
+    state.foundRelatedBundle = false;
+    state.requestedScope = BOOTSTRAPPER_SCOPE_DEFAULT;
+    const auto installed = FindInstalledMsiScopes();
+
+    wchar_t value[16]{};
+    SIZE_T length = ARRAYSIZE(value);
+    if (SUCCEEDED(engine.GetVariableString(L"UpdaterUpgradeScope", value, &length))) {
+        if (wcscmp(value, L"Default") == 0) {
+            const auto scope = installed.machine ? BOOTSTRAPPER_SCOPE_PER_MACHINE :
+                installed.user ? BOOTSTRAPPER_SCOPE_PER_USER : BOOTSTRAPPER_SCOPE_DEFAULT;
+            return SetSetupScope(engine, scope);
+        }
+
+        if (wcscmp(value, L"PerMachine") == 0) {
+            state.requestedScope = BOOTSTRAPPER_SCOPE_PER_MACHINE;
+        }
+        else if (wcscmp(value, L"PerUser") == 0) {
+            state.requestedScope = BOOTSTRAPPER_SCOPE_PER_USER;
+        }
+    }
+
+    const auto installedScope = installed.machine == installed.user ? BOOTSTRAPPER_SCOPE_DEFAULT :
+        installed.machine ? BOOTSTRAPPER_SCOPE_PER_MACHINE : BOOTSTRAPPER_SCOPE_PER_USER;
+    if (state.requestedScope == BOOTSTRAPPER_SCOPE_DEFAULT) {
+        engine.Log(BOOTSTRAPPER_LOG_LEVEL_ERROR, L"UpdaterUpgradeScope must be PerMachine or PerUser.");
+    }
+    else if (installedScope != state.requestedScope) {
+        engine.Log(BOOTSTRAPPER_LOG_LEVEL_ERROR, L"Automatic upgrade requires one existing Updater installation in the requested scope.");
+    }
+    else if (SUCCEEDED(SetSetupScope(engine, state.requestedScope))) {
+        return S_OK;
+    }
+
+    results.fCancel = TRUE;
+    return S_OK;
+}
+
+HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID results, LPVOID context)
 {
     if (message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED) {
         return S_OK;
@@ -107,16 +150,33 @@ HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID, LP
 
     auto& state = *static_cast<ScopeDetection*>(context);
     if (message == BA_FUNCTIONS_MESSAGE_ONDETECTBEGIN) {
-        state.foundRelatedBundle = false;
-        return SetSetupScope(*state.engine, FindStandaloneMsiScope());
+        return BeginScopeDetection(state, *static_cast<BA_ONDETECTBEGIN_RESULTS*>(results));
     }
 
-    if (message == BA_FUNCTIONS_MESSAGE_ONDETECTRELATEDBUNDLE && !state.foundRelatedBundle) {
+    if (message == BA_FUNCTIONS_MESSAGE_ONDETECTRELATEDBUNDLE) {
         // Burn retains the first detected upgrade bundle with the matching primary upgrade code.
         const auto scope = FindRelatedBundleScope(*static_cast<const BA_ONDETECTRELATEDBUNDLE_ARGS*>(args));
         if (scope != BOOTSTRAPPER_SCOPE_DEFAULT) {
-            state.foundRelatedBundle = true;
-            return SetSetupScope(*state.engine, scope);
+            if (state.requestedScope != BOOTSTRAPPER_SCOPE_DEFAULT && scope != state.requestedScope) {
+                state.engine->Log(BOOTSTRAPPER_LOG_LEVEL_ERROR, L"A related Updater Setup is registered in a different scope.");
+                static_cast<BA_ONDETECTRELATEDBUNDLE_RESULTS*>(results)->fCancel = TRUE;
+            }
+            else if (!state.foundRelatedBundle) {
+                state.foundRelatedBundle = true;
+                return SetSetupScope(*state.engine, scope);
+            }
+        }
+    }
+
+    if (message == BA_FUNCTIONS_MESSAGE_ONAPPLYBEGIN && state.requestedScope != BOOTSTRAPPER_SCOPE_DEFAULT) {
+        // Burn can override the requested scope while planning a related bundle.
+        LONGLONG scope = 0;
+        LONGLONG action = 0;
+        auto& engine = *state.engine;
+        if (FAILED(engine.GetVariableNumeric(L"WixBundlePlannedScope", &scope)) || scope != state.requestedScope ||
+            FAILED(engine.GetVariableNumeric(L"WixBundleAction", &action)) || action != BOOTSTRAPPER_ACTION_INSTALL) {
+            engine.Log(BOOTSTRAPPER_LOG_LEVEL_ERROR, L"Setup did not plan an upgrade in the requested scope.");
+            static_cast<BA_ONAPPLYBEGIN_RESULTS*>(results)->fCancel = TRUE;
         }
     }
 
@@ -128,7 +188,7 @@ HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID, LP
 extern "C" __declspec(dllexport) HRESULT WINAPI BAFunctionsCreate(
     const BA_FUNCTIONS_CREATE_ARGS* args, BA_FUNCTIONS_CREATE_RESULTS* results)
 {
-    detection = {args->pEngine, false};
+    detection = {args->pEngine, false, BOOTSTRAPPER_SCOPE_DEFAULT};
     results->pfnBAFunctionsProc = DetectScope;
     results->pvBAFunctionsProcContext = &detection;
     return S_OK;

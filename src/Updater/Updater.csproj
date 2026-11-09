@@ -15,4 +15,10 @@
   <ItemGroup Condition="'$(LauncherArchiveSigningCertificate)' != ''">
     <EmbeddedResource Include="$(LauncherArchiveSigningCertificate)" LogicalName="SharedUpdater.LauncherArchiveSigner.cer" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(UpdaterSetupSigningCertificate)' != '' and '$(UpdaterSetupSigningCertificate)' == '$(LauncherArchiveSigningCertificate)'">
+    <DefineConstants>$(DefineConstants);UPDATER_SETUP_USES_LAUNCHER_SIGNER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UpdaterSetupSigningCertificate)' != '' and '$(UpdaterSetupSigningCertificate)' != '$(LauncherArchiveSigningCertificate)'">
+    <EmbeddedResource Include="$(UpdaterSetupSigningCertificate)" LogicalName="SharedUpdater.UpdaterSetupSigner.cer" />
+  </ItemGroup>
 </Project>

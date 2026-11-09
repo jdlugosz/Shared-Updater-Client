@@ -8,19 +8,26 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.FirstOrDefault() == UpdaterSelfInstall.WorkerArgument)
+            return UpdaterSelfInstall.RunWorker(args);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        if (!TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor))
+        if (!TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor, out var resuming))
         {
-            MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]",
-                "Shared Updater");
+            if (!resuming)
+                MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]",
+                    "Shared Updater");
             return 2;
         }
+        if (!resuming && UpdaterSelfInstall.IsInstallationUpdating())
+            return 0;
 
         try
         {
-            return Run(suite, manual, scope, anchor);
+            if (resuming)
+                UpdaterSelfInstall.CleanAfterResume();
+            return Run(suite, manual, scope, anchor, resuming);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException)
         {
@@ -30,7 +37,7 @@ internal static class Program
         }
     }
 
-    private static int Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor)
+    private static int Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming)
     {
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
@@ -41,7 +48,7 @@ internal static class Program
         }
 
         var settings = WindowsSettings.Read(suite, scope);
-        if (!manual && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
+        if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
                 settings.AutomaticRetryAfterUtc, DateTimeOffset.UtcNow))
             return 0;
 
@@ -69,7 +76,12 @@ internal static class Program
         if (manual)
             WindowsSettings.RecordKnownTracks(suite, UpdatePolicy.KnownTracks(feed, settings.Registration));
         else
+        {
+            if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion,
+                    UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, suite, scope))
+                return 0;
             WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
+        }
         var upgrade = UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track);
         if (manual || upgrade is not null)
             PackageBrowser.Show(feed, transport, settings, anchor);
@@ -102,8 +114,11 @@ internal static class Program
     }
 
     internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
-        out BrowserAnchor? anchor)
+        out BrowserAnchor? anchor, out bool resuming)
     {
+        resuming = args.FirstOrDefault() == UpdaterSelfInstall.ResumeArgument;
+        if (resuming)
+            args = args[1..];
         suite = args.Length == 0 ? "" : args[0].ToLowerInvariant();
         manual = false;
         scope = null;
@@ -145,7 +160,7 @@ internal static class Program
             }
         }
 
-        return anchor is null || manual;
+        return (anchor is null || manual) && (!resuming || !manual);
     }
 
     private static void ShowError(string message) =>

@@ -77,6 +77,8 @@ For prerelease testing, use the separate self-signed development certificate wit
 
 Pass the public DER certificate as `-LauncherArchiveSigningCertificate` to enable **Install** for compatible Launcher ZIPs. The publisher signs each Launcher ZIP and serves the raw RSA PKCS#1 SHA-256 signature at the enclosure URL plus `.sig`. Keep the private signing key with the release operator. Builds without a Launcher publisher certificate offer the save-only download action.
 
+Pass `-UpdaterSetupSigningCertificate` with the public DER certificate of the approved Setup signer to enable automatic Updater self-update. The same public certificate can be supplied for both parameters when the publisher uses it for both purposes. Automatic handoff requires a newer Windows x64 Setup on `current` with `requires = ["scoped-updater-setup"]` in the catalog, and Windows must trust its Authenticode signature. Use that requirement only for signed Setup builds that honor the explicit upgrade scope. The handoff uses the existing scope and allows Windows to request elevation as usual.
+
 ## Clean VM check
 
 1. On a snapshot without the x64 .NET 10 Desktop Runtime, open the MSI directly and check for the runtime requirement message.

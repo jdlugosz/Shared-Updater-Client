@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string] $Version = '1.0.8',
+    [string] $Version = '1.0.9',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',
@@ -10,7 +10,8 @@ param(
     [string] $BaFunctionsInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.wixstandardbootstrapperapplicationfunctionapi-7.0.1\lib\native\include",
     [string] $BootstrapperInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.bootstrapperapplicationapi-7.0.1\build\native\include",
     [scriptblock] $SignArtifact,
-    [string] $LauncherArchiveSigningCertificate
+    [string] $LauncherArchiveSigningCertificate,
+    [string] $UpdaterSetupSigningCertificate
 )
 
 Set-StrictMode -Version 2.0
@@ -31,6 +32,23 @@ if ($LauncherArchiveSigningCertificate) {
         $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($publisher)
         if (!$rsa) { throw 'The Launcher archive certificate must have an RSA public key.' }
         $rsa.Dispose()
+    }
+    finally {
+        $publisher.Dispose()
+    }
+}
+
+if ($UpdaterSetupSigningCertificate) {
+    $UpdaterSetupSigningCertificate = (Resolve-Path -LiteralPath $UpdaterSetupSigningCertificate).Path
+    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($UpdaterSetupSigningCertificate) -ne 'Cert') {
+        throw 'Use the public DER certificate for Updater Setup verification.'
+    }
+    $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($UpdaterSetupSigningCertificate)
+    try {
+        $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($UpdaterSetupSigningCertificate))
+        if ($publisher.HasPrivateKey -or $encoded -cne [Convert]::ToBase64String($publisher.RawData)) {
+            throw 'Use a DER file containing only the public Updater Setup certificate.'
+        }
     }
     finally {
         $publisher.Dispose()
@@ -102,6 +120,9 @@ try {
     }
     if ($LauncherArchiveSigningCertificate) {
         $publishArgs += "-p:LauncherArchiveSigningCertificate=$LauncherArchiveSigningCertificate"
+    }
+    if ($UpdaterSetupSigningCertificate) {
+        $publishArgs += "-p:UpdaterSetupSigningCertificate=$UpdaterSetupSigningCertificate"
     }
     Invoke-BuildTool $DotNet $publishArgs
 
