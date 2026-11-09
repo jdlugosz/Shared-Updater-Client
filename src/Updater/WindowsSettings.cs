@@ -11,7 +11,8 @@ internal sealed record SuiteRegistration(string Package, string Version, string?
 internal sealed record SuiteSettings(
     Uri Endpoint,
     uint CadenceDays,
-    string Track,
+    string? Track,
+    string[] KnownTracks,
     uint? LastSuccessfulAutomaticCheckDay,
     DateTimeOffset? AutomaticRetryAfterUtc,
     SuiteRegistration? Registration);
@@ -35,10 +36,12 @@ internal static class WindowsSettings
         using var state = user?.OpenSubKey(suite);
         string? url = ReadText(state, "URLOverride") ?? ReadText(user, "URLOverride");
         uint cadence = ReadDword(state, "CadenceDays") ?? ReadDword(user, "CadenceDays") ?? 30;
-        string track = ReadText(state, "Track") ?? ReadText(user, "Track") ?? UpdatePolicy.CurrentTrack;
-        if (!Protocol.IsIdentifier(track))
-            throw new InvalidDataException("The Track setting must be a canonical track identifier.");
-        return new SuiteSettings(ReadEndpoint(url), cadence, track,
+        string? track = ReadText(state, "Track") ?? ReadText(user, "Track");
+        if (track is not null && !Protocol.IsTrackLabel(track))
+            throw new InvalidDataException("The Track setting must be a valid track label.");
+        string[] knownTracks = state?.GetValue("KnownTracks") is string[] savedLabels
+            ? [.. savedLabels.Where(Protocol.IsTrackLabel)] : [];
+        return new SuiteSettings(ReadEndpoint(url), cadence, track, knownTracks,
             ReadDword(state, LastSuccessValue), ReadRetryAfter(state), registration);
     }
 
@@ -123,8 +126,8 @@ internal static class WindowsSettings
 
     public static void RecordTrack(string suite, string track)
     {
-        if (!Protocol.IsIdentifier(track))
-            throw new InvalidDataException("The Track setting must be a canonical track identifier.");
+        if (!Protocol.IsTrackLabel(track))
+            throw new InvalidDataException("The Track setting must be a valid track label.");
 
         using var state = CreateStateKey(suite);
         state.SetValue("Track", track, RegistryValueKind.String);

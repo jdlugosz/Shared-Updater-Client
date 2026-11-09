@@ -14,11 +14,11 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
     ("Automatic Launcher upgrades go straight to Setup when supported", () => RunSync(ChooseUpdatePresentation)),
-    ("Beta also follows newer current releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
-    ("Updater releases use the running version and their own current track", () => RunSync(ChooseUpdaterUpgrade)),
+    ("Beta also follows newer releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
+    ("Updater builds use the running version and their own development track", () => RunSync(ChooseUpdaterUpgrade)),
     ("The browser toggles Updater Client entries and keeps application downloads", () => RunSync(FilterUpdaterArtifacts)),
     ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
-    ("Known tracks describe the primary package in the manual feed", () => RunSync(CollectTracks)),
+    ("Durable tracks are remembered and ephemeral tracks are only shown while offered", () => RunSync(CollectTracks)),
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
@@ -74,7 +74,9 @@ static void ReadFeed()
     XNamespace atom = "http://www.w3.org/2005/Atom";
     XNamespace extension = "https://example.invalid/launcher/extension";
     root.Add(new XElement(extension + "notes", new XElement(extension + "suite", "unrelated")));
-    root.Element(atom + "entry")!.Add(new XElement(extension + "track", "beta"));
+    var entry = root.Element(atom + "entry")!;
+    entry.Add(new XElement(extension + "track", "beta"),
+        new XElement(entry.GetNamespaceOfPrefix("upd")! + "track", "FredWIP*"));
     var feed = Parse(xml.ToString());
     var artifact = feed.Artifacts.Single();
 
@@ -84,7 +86,8 @@ static void ReadFeed()
     Require(artifact.InformationUri.AbsoluteUri == "https://example.invalid/launcher", "Information URL.");
     Require(artifact.DownloadUri.AbsoluteUri == "https://example.invalid/downloads/Launcher.exe", "Enclosure URL.");
     Require(artifact.Sha256.Length == 32 && artifact.Sha256.All(value => value == 0), "Decoded SHA-256 bytes.");
-    Require(artifact.Tracks.SequenceEqual(["current"]) && artifact.Requirements.Count == 0, "Namespaced tracks.");
+    Require(artifact.Tracks.SequenceEqual(["release", "FredWIP*"]) && artifact.Requirements.Count == 0,
+        "Namespaced tracks preserve mixed case and a final ephemeral marker.");
 }
 
 static void RejectInvalidFeeds()
@@ -96,6 +99,9 @@ static void RejectInvalidFeeds()
     Throws<InvalidDataException>(() => Parse(xml.Replace("<feed ", "<!DOCTYPE feed [<!ENTITY test 'blocked'>]><feed ")));
     Throws<InvalidDataException>(() => Parse(xml.Replace(new string('0', 64), new string('x', 64))));
     Throws<InvalidDataException>(() => Parse(xml.Replace("https://example.invalid/downloads/", "http://example.invalid/downloads/")));
+    foreach (var invalid in new[] { "*", "Fred*WIP", "FredWIP**", "-alpha", "Fred WIP", new string('a', 64) + "*" })
+        Throws<InvalidDataException>(() => Parse(xml.Replace("<upd:track>release</upd:track>", $"<upd:track>{invalid}</upd:track>")));
+    Throws<InvalidDataException>(() => Parse(xml.Replace("</entry>", "<upd:requires>FredWIP*</upd:requires></entry>")));
 
     var duplicate = XDocument.Parse(xml);
     var root = duplicate.Root!;
@@ -105,43 +111,50 @@ static void RejectInvalidFeeds()
 
 static void ChooseUpgrade()
 {
-    var entry = Parse(FeedFixture()).Artifacts.Single() with { Version = "1.10" };
+    var entry = Parse(FeedFixture()).Artifacts.Single() with { Version = "1.10", Tracks = ["fix-theme"] };
     var portable = entry with { Platform = "any", Build = "portable", Version = "1.20" };
     var helper = entry with { Package = "helper", Build = "helper-new", Version = "99.0" };
     var beta = entry with { Build = "beta", Version = "100.0", Tracks = ["beta"] };
     var installed = new SuiteRegistration("launcher", "1.2", "installed");
     var feed = new AtomFeed("launcher", "test", [helper, portable, entry]);
 
-    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "current") == entry, "Exact platform wins over any.");
-    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-arm64", "current") == portable, "Any platform is the fallback.");
-    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [helper, beta] }, installed, "windows-x64", "current") is null,
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "fix-theme") == entry,
+        "An arbitrary publisher track supports normal upgrades and prefers the exact platform.");
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-arm64", "fix-theme") == portable, "Any platform is the fallback.");
+    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [helper, beta] }, installed, "windows-x64", "fix-theme") is null,
         "Other packages and tracks do not qualify.");
-    Require(UpdatePolicy.FindUpgrade(feed, installed with { Version = "1.10.0.0" }, "windows-x64", "current") is null,
+    Require(UpdatePolicy.FindUpgrade(feed, installed with { Version = "1.10.0.0" }, "windows-x64", "fix-theme") is null,
         "Versions with omitted zero components compare equal.");
-    Require(UpdatePolicy.FindUpgrade(feed, installed with { Version = "1.11" }, "windows-x64", "current") is null,
+    Require(UpdatePolicy.FindUpgrade(feed, installed with { Version = "1.11" }, "windows-x64", "fix-theme") is null,
         "A lower version does not trigger an upgrade.");
-    Require(UpdatePolicy.FindUpgrade(feed, installed with { Build = entry.Build }, "windows-x64", "current") is null,
+    Require(UpdatePolicy.FindUpgrade(feed, installed with { Build = entry.Build }, "windows-x64", "fix-theme") is null,
         "An already installed build does not trigger an upgrade.");
     Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [entry with { Requirements = ["unknown-capability"] }] },
-        installed, "windows-x64", "current") is null, "An unknown requirement prevents automatic selection.");
+        installed, "windows-x64", "fix-theme") is null, "An unknown requirement prevents automatic selection.");
 }
 
 static void ChooseBetaUpgrade()
 {
-    var current = Parse(FeedFixture()).Artifacts.Single() with { Version = "1.10" };
-    var beta = current with { Build = "beta", Version = "1.9", Tracks = ["beta"] };
-    var archive = current with { Build = "archive", Version = "9.0", Tracks = [] };
+    var release = Parse(FeedFixture()).Artifacts.Single() with { Version = "1.10" };
+    var beta = release with { Build = "beta", Version = "1.9", Tracks = ["beta"] };
+    var development = release with { Build = "development", Version = "2.0", Tracks = ["development"] };
+    var archive = release with { Build = "archive", Version = "9.0", Tracks = [] };
     var installed = new SuiteRegistration("launcher", "1.8", null);
-    var feed = new AtomFeed("launcher", "test", [archive, current, beta]);
+    var feed = new AtomFeed("launcher", "test", [archive, development, release, beta]);
 
-    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "beta") == current &&
-        current.Tracks.SequenceEqual(["current"]), "A newer current release qualifies without adding a beta label.");
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "beta") == release &&
+        release.Tracks.SequenceEqual(["release"]), "A newer Release qualifies without adding a Beta label or considering Development.");
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", null) == release &&
+        UpdatePolicy.FindUpgrade(feed with { Artifacts = [development, beta] }, installed, "windows-x64", null) is null,
+        "Without a saved choice, only an offered Release can qualify.");
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "development") == development,
+        "Development remains a separate choice.");
     Require(UpdatePolicy.FindUpgrade(feed, installed with { Version = "1.10" }, "windows-x64", "beta") is null,
-        "Beta does not downgrade when the current release is already installed.");
-    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [current, beta with { Version = "1.11" }] },
+        "Beta does not downgrade when the Release is already installed.");
+    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [release, beta with { Version = "1.11" }] },
         installed, "windows-x64", "beta")?.Build == beta.Build, "A newer beta still wins.");
-    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [current with { Requirements = ["unknown"] }, beta] },
-        installed, "windows-x64", "beta") == beta, "Ineligible current releases do not hide an eligible beta.");
+    Require(UpdatePolicy.FindUpgrade(feed with { Artifacts = [release with { Requirements = ["unknown"] }, beta] },
+        installed, "windows-x64", "beta") == beta, "Ineligible releases do not hide an eligible Beta.");
     Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "fix-theme") is null,
         "An unrelated track keeps its publisher assignments.");
 }
@@ -179,27 +192,27 @@ static void MatchInstalled()
 static void ChooseUpdaterUpgrade()
 {
     var launcher = Parse(FeedFixture()).Artifacts.Single() with { Build = "launcher-beta", Version = "2.0", Tracks = ["beta"] };
-    var current = launcher with { Package = "shared-updater", Build = "updater-current", Version = "1.0.8", Tracks = ["current"] };
-    var beta = current with { Build = "updater-beta", Version = "3.0", Tracks = ["beta"] };
-    var archive = current with { Build = "updater-archive", Version = "4.0", Tracks = [] };
-    var any = current with { Build = "updater-any", Version = "1.0.9", Platform = "any" };
-    var feed = new AtomFeed("launcher", "test", [launcher, beta, archive, any, current]);
+    var development = launcher with { Package = "shared-updater", Build = "updater-development", Version = "1.0.8", Tracks = ["development"] };
+    var beta = development with { Build = "updater-beta", Version = "3.0", Tracks = ["beta"] };
+    var archive = development with { Build = "updater-archive", Version = "4.0", Tracks = [] };
+    var any = development with { Build = "updater-any", Version = "1.0.9", Platform = "any" };
+    var feed = new AtomFeed("launcher", "test", [launcher, beta, archive, any, development]);
     var installed = new SuiteRegistration("launcher", "1.0", null);
 
     Require(Version.TryParse(UpdatePolicy.RunningUpdaterVersion, out _), "The executing assembly supplies a numeric file version.");
-    Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.7.0", "windows-x64") == current &&
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.7.0", "windows-x64") == development &&
         UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "beta") == launcher,
         "Both updates qualify independently while Launcher follows beta.");
     Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.8.0", "windows-x64") is null,
         "The same installed version and the any-platform setup do not qualify.");
     Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.7.0", "windows-arm64") is null,
         "An x64 setup does not qualify on another platform.");
-    Require(UpdatePolicy.FindUpdaterUpgrade(feed with { Artifacts = [current with { Requirements = ["unknown"] }] },
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed with { Artifacts = [development with { Requirements = ["unknown"] }] },
         "1.0.7.0", "windows-x64") is null, "An incompatible updater is not highlighted.");
     Require(UpdatePolicy.FindUpdaterUpgrade(feed, null, "windows-x64") is null,
         "Unknown running version does not qualify.");
 
-    var scoped = current with { Version = "1.0.9", Requirements = [UpdatePolicy.ScopedUpdaterSetupCapability] };
+    var scoped = development with { Version = "1.0.9", Requirements = [UpdatePolicy.ScopedUpdaterSetupCapability] };
     Require(UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, "1.0.7.0", "windows-x64") is null,
         "The older unscoped Setup still appears manually but is never started automatically.");
     var scopedFeed = feed with { Artifacts = [launcher, beta, archive, any, scoped] };
@@ -275,18 +288,31 @@ static void CollectTracks()
 {
     var feed = Parse(FeedFixture());
     var primary = feed.Artifacts.Single();
-    var beta = primary with { Platform = "windows-arm64", Tracks = ["current", "beta", "fix-theme"] };
+    var beta = primary with { Platform = "windows-arm64", Tracks = ["release", "beta", "fix-theme", "OldWIP*"] };
+    var ephemeral = primary with { Build = "fred-wip", Version = "2.0", Tracks = ["FredWIP*"] };
     var companion = primary with { Package = "helper", Tracks = ["helper-only"] };
-    feed = feed with { Artifacts = [primary, beta, companion] };
+    feed = feed with { Artifacts = [primary, beta, companion, ephemeral] };
 
-    Require(UpdatePolicy.KnownTracks(feed, null).SequenceEqual(["beta", "current", "fix-theme"]),
-        "The suite's same-name package is the fallback before registration.");
-    Require(UpdatePolicy.KnownTracks(feed, new SuiteRegistration("helper", "1.0", "installed"))
+    var known = UpdatePolicy.RememberTracks(feed, null, ["alpha", "Expired*"]);
+    Require(known.SequenceEqual(["alpha", "beta", "fix-theme", "release"]),
+        "The suite's same-name package supplies durable tracks and previous durable labels stay remembered.");
+    Require(UpdatePolicy.RememberTracks(feed, new SuiteRegistration("helper", "1.0", "installed"), [])
         .SequenceEqual(["helper-only"]), "Suite registration takes precedence.");
-    Require(UpdatePolicy.KnownTracks(feed with { Artifacts = [] }, null).Length == 0,
-        "An empty feed clears the track snapshot.");
-    Require(UpdatePolicy.SelectableTracks(feed with { Artifacts = [companion] }, null, "beta")
-        .SequenceEqual(["beta", "current"]), "An unavailable preference stays selectable alongside the default.");
+    Require(UpdatePolicy.RememberTracks(feed with { Artifacts = [] }, null, known).SequenceEqual(known),
+        "An empty feed preserves durable history.");
+    Require(UpdatePolicy.SelectableTracks(feed, null, [.. known, "Expired*"], "FredWIP*")
+        .SequenceEqual(["FredWIP*", "OldWIP*", "alpha", "beta", "fix-theme", "release"]),
+        "The picker merges live labels and durable history without inventing defaults or injecting stale ephemeral labels.");
+    var laterFeed = feed with { Artifacts = [primary, companion] };
+    Require(UpdatePolicy.SelectableTracks(laterFeed, null, known, "FredWIP*").SequenceEqual(known),
+        "An ephemeral selection disappears with its catalog assignment.");
+    Require(UpdatePolicy.SelectableTracks(laterFeed, null, [], "alpha").SequenceEqual(["alpha", "release"]),
+        "An unavailable durable preference remains visible.");
+    var installed = new SuiteRegistration("launcher", "0.9", null);
+    Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "FredWIP*") == ephemeral &&
+        UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "fredwip*") is null &&
+        UpdatePolicy.FindUpgrade(laterFeed, installed, "windows-x64", "FredWIP*") is null,
+        "A temporary choice matches verbatim while offered and does not switch to Release when it disappears.");
 }
 
 static void CheckArguments()

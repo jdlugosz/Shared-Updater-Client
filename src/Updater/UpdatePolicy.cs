@@ -7,9 +7,10 @@ namespace SharedUpdater;
 
 internal static class UpdatePolicy
 {
-    internal const string CurrentTrack = "current";
+    internal const string ReleaseTrack = "release";
     internal const string ScopedUpdaterSetupCapability = "scoped-updater-setup";
     private const string BetaTrack = "beta";
+    private const string DevelopmentTrack = "development";
     private const string UpdaterPackage = "shared-updater";
     private const int MaximumUpdaterSetupBytes = 64 * 1024 * 1024;
 
@@ -65,7 +66,7 @@ internal static class UpdatePolicy
     private static bool SupportsUpdaterSetup(Artifact artifact, string? runningVersion, string platform) =>
         artifact.Package == UpdaterPackage && artifact.Kind == "installer" &&
         platform == "windows-x64" && artifact.Platform == platform &&
-        artifact.Tracks.Contains(CurrentTrack, StringComparer.Ordinal) &&
+        artifact.Tracks.Contains(DevelopmentTrack, StringComparer.Ordinal) &&
         artifact.Size is > 0 and <= MaximumUpdaterSetupBytes &&
         artifact.MediaType is "application/octet-stream" or "application/vnd.microsoft.portable-executable" &&
         Protocol.IsHttpsUri(artifact.DownloadUri) &&
@@ -73,19 +74,26 @@ internal static class UpdatePolicy
         TryReadNumericVersion(artifact.Version, out var availableVersion) &&
         TryReadNumericVersion(runningVersion, out var installedVersion) && availableVersion > installedVersion;
 
-    internal static string[] KnownTracks(AtomFeed feed, SuiteRegistration? installed)
+    private static IEnumerable<string> TracksInFeed(AtomFeed feed, SuiteRegistration? installed)
     {
         var package = installed?.Package ?? feed.Suite;
         return feed.Artifacts.Where(artifact => artifact.Package == package)
-            .SelectMany(artifact => artifact.Tracks)
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+            .SelectMany(artifact => artifact.Tracks);
     }
 
-    internal static string[] SelectableTracks(AtomFeed feed, SuiteRegistration? installed, string selectedTrack) =>
-        [.. KnownTracks(feed, installed).Append(CurrentTrack).Append(selectedTrack)
+    internal static string[] RememberTracks(AtomFeed feed, SuiteRegistration? installed, string[] knownTracks) =>
+        [.. TracksInFeed(feed, installed).Concat(knownTracks).Where(IsPersistentTrack)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    internal static string[] SelectableTracks(AtomFeed feed, SuiteRegistration? installed, string[] knownTracks, string? savedTrack)
+    {
+        var choices = TracksInFeed(feed, installed).Concat(knownTracks.Where(IsPersistentTrack));
+        if (savedTrack is not null && IsPersistentTrack(savedTrack))
+            choices = choices.Append(savedTrack);
+        return [.. choices.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+    }
+
+    private static bool IsPersistentTrack(string label) => !label.EndsWith('*');
 
     internal static bool IsInstalled(Artifact artifact, SuiteRegistration? installed, string platform)
     {
@@ -101,14 +109,14 @@ internal static class UpdatePolicy
              TryReadNumericVersion(installed.Version, out var installedVersion) && artifactVersion == installedVersion);
     }
 
-    internal static Artifact? FindUpgrade(AtomFeed feed, SuiteRegistration? installed, string platform, string track)
+    internal static Artifact? FindUpgrade(AtomFeed feed, SuiteRegistration? installed, string platform, string? track)
     {
         if (installed is null || !TryReadNumericVersion(installed.Version, out var installedVersion))
             return null;
 
         var onPackage = feed.Artifacts.Where(artifact => artifact.Package == installed.Package);
-        var candidate = FindOnTrack(track, out var candidateVersion);
-        if (track == BetaTrack && FindOnTrack(CurrentTrack, out var releaseVersion) is { } release &&
+        var candidate = FindOnTrack(track ?? ReleaseTrack, out var candidateVersion);
+        if (track == BetaTrack && FindOnTrack(ReleaseTrack, out var releaseVersion) is { } release &&
             (candidate is null || releaseVersion > candidateVersion))
             return release;
 

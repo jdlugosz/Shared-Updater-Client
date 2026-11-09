@@ -16,7 +16,7 @@ internal sealed class PackageBrowser : Form
     private readonly string? runningUpdaterVersion = UpdatePolicy.RunningUpdaterVersion;
     private readonly Artifact? updaterUpgrade;
     private readonly Font upgradeFont;
-    private string track;
+    private string? track;
     private ImageList? rowImages;
     private readonly ListView packages = new()
     {
@@ -91,8 +91,8 @@ internal sealed class PackageBrowser : Form
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Left,
             WrapContents = false, Margin = Padding.Empty
         };
-        tracks.Items.AddRange(UpdatePolicy.SelectableTracks(feed, registration, track));
-        tracks.SelectedItem = track;
+        tracks.Items.AddRange(UpdatePolicy.SelectableTracks(feed, registration, settings.KnownTracks, track));
+        tracks.SelectedIndex = tracks.Items.IndexOf(track ?? UpdatePolicy.ReleaseTrack);
         tracks.SelectionChangeCommitted += (_, _) => ChangeTrack();
         trackPreference.Controls.AddRange([trackLabel, tracks]);
         preferences.Controls.AddRange([installed, trackPreference]);
@@ -258,12 +258,12 @@ internal sealed class PackageBrowser : Form
         string platform = UpdatePolicy.NativePlatform;
         var installed = feed.Artifacts.Where(artifact => UpdatePolicy.IsInstalled(artifact, registration, platform))
             .OrderByDescending(artifact => artifact.Platform == platform).FirstOrDefault();
+        ListViewItem? retainedSelection = null;
+        ListViewItem? installedItem = null;
         packages.BeginUpdate();
         try
         {
             packages.Items.Clear();
-            ListViewItem? retainedSelection = null;
-            ListViewItem? installedItem = null;
             foreach (var artifact in feed.Artifacts)
             {
                 if (!UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts))
@@ -283,14 +283,14 @@ internal sealed class PackageBrowser : Form
                 if (artifact == selection)
                     retainedSelection = item;
             }
-
-            var upgrade = MarkUpdateChoices();
-            return retainedSelection ?? upgrade ?? installedItem ?? (packages.Items.Count == 0 ? null : packages.Items[0]);
         }
         finally
         {
             packages.EndUpdate();
         }
+
+        var upgrade = MarkUpdateChoices();
+        return retainedSelection ?? upgrade ?? installedItem ?? (packages.Items.Count == 0 ? null : packages.Items[0]);
     }
 
     private static void SelectPackage(ListViewItem item)
@@ -321,6 +321,7 @@ internal sealed class PackageBrowser : Form
         {
             status.Text = packages.Items.Count == 0 ? "No packages are available." :
                 chosen is not null ? "Available updates are in bold." :
+                tracks.SelectedIndex < 0 && tracks.Items.Count > 0 ? "Choose a track to enable automatic application updates." :
                 "Select a package to see its information page or download it.";
         }
         return chosen;
@@ -338,7 +339,7 @@ internal sealed class PackageBrowser : Form
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
         {
-            tracks.SelectedItem = track;
+            tracks.SelectedIndex = tracks.Items.IndexOf(track ?? UpdatePolicy.ReleaseTrack);
             status.Text = "Couldn’t save the update track. The previous track is still selected.";
         }
     }
@@ -352,7 +353,7 @@ internal sealed class PackageBrowser : Form
         install.Visible = canInstall;
         install.Enabled = ready && canInstall;
         cancel.Enabled = transfer is not null && !setupRunning;
-        tracks.Enabled = transfer is null;
+        tracks.Enabled = transfer is null && tracks.Items.Count > 0;
     }
 
     private void OpenInformationPage()

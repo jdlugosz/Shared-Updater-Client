@@ -112,8 +112,8 @@ internal sealed record AtomFeed(string Suite, string Revision, IReadOnlyList<Art
             mediaType,
             size,
             Convert.FromHexString(checksum),
-            Identifiers(entry, Updater + "track"),
-            Identifiers(entry, Updater + "requires"));
+            Labels(entry, Updater + "track", Protocol.IsTrackLabel),
+            Labels(entry, Updater + "requires", value => Protocol.IsIdentifier(value)));
     }
 
     private static XElement RequiredElement(XElement parent, XName name) =>
@@ -150,9 +150,11 @@ internal sealed record AtomFeed(string Suite, string Revision, IReadOnlyList<Art
         return value;
     }
 
-    private static IReadOnlyList<string> Identifiers(XElement parent, XName name)
+    private static IReadOnlyList<string> Labels(XElement parent, XName name, Func<string, bool> isValid)
     {
-        var values = parent.Elements(name).Select(element => Identifier(Text(element))).ToList();
+        var values = parent.Elements(name).Select(Text).ToList();
+        if (!values.All(isValid))
+            throw new InvalidDataException($"The feed has an invalid {name.LocalName} identifier.");
         if (values.Distinct(StringComparer.Ordinal).Count() != values.Count)
             throw new InvalidDataException($"The feed repeats a {name.LocalName} identifier.");
         return values.AsReadOnly();
@@ -189,6 +191,21 @@ internal static class Protocol
             return false;
 
         return value.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '_' or '-');
+    }
+
+    internal static bool IsTrackLabel(string value)
+    {
+        if (value.Length is < 1 or > 64)
+            return false;
+        var label = value.AsSpan();
+        if (label[^1] == '*')
+            label = label[..^1];
+        if (label.IsEmpty || !char.IsAsciiLetterOrDigit(label[0]))
+            return false;
+        foreach (char c in label[1..])
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-'))
+                return false;
+        return true;
     }
 
     internal static bool IsHttpsUri(Uri uri) =>

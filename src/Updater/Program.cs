@@ -79,7 +79,11 @@ internal static class Program
         }
 
         if (manual)
-            WindowsSettings.RecordKnownTracks(suite, UpdatePolicy.KnownTracks(feed, settings.Registration));
+        {
+            var knownTracks = UpdatePolicy.RememberTracks(feed, settings.Registration, settings.KnownTracks);
+            if (!knownTracks.SequenceEqual(settings.KnownTracks, StringComparer.Ordinal))
+                WindowsSettings.RecordKnownTracks(suite, knownTracks);
+        }
         else
         {
             if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion,
