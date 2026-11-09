@@ -13,6 +13,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Atom fixture and optional extensions", () => RunSync(ReadFeed)),
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
+    ("Automatic Launcher upgrades go straight to Setup when supported", () => RunSync(ChooseUpdatePresentation)),
     ("Beta also follows newer current releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
     ("Updater releases use the running version and their own current track", () => RunSync(ChooseUpdaterUpgrade)),
     ("The browser hides updater history and keeps application history", () => RunSync(FilterUpdaterHistory)),
@@ -143,6 +144,21 @@ static void ChooseBetaUpgrade()
         installed, "windows-x64", "beta") == beta, "Ineligible current releases do not hide an eligible beta.");
     Require(UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "fix-theme") is null,
         "An unrelated track keeps its publisher assignments.");
+}
+
+static void ChooseUpdatePresentation()
+{
+    var upgrade = Parse(FeedFixture()).Artifacts.Single();
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: false, upgrade, canOpenSetup: true) ==
+        SharedUpdater.Program.UpdatePresentation.LauncherSetup, "A supported automatic upgrade opens interactive Setup directly.");
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: true, upgrade, canOpenSetup: true) ==
+        SharedUpdater.Program.UpdatePresentation.PackageList, "Manual checks leave the choice in the package list.");
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: false, upgrade, canOpenSetup: false) ==
+        SharedUpdater.Program.UpdatePresentation.PackageList, "Ineligible automatic handoffs leave the package available for review.");
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: false, upgrade: null, canOpenSetup: false) ==
+        SharedUpdater.Program.UpdatePresentation.None, "An automatic check with no upgrade stays quiet.");
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: true, upgrade: null, canOpenSetup: false) ==
+        SharedUpdater.Program.UpdatePresentation.PackageList, "Manual checks always show available packages.");
 }
 
 static void MatchInstalled()

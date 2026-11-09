@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security;
 using Microsoft.Win32;
 
 namespace SharedUpdater;
@@ -39,6 +40,41 @@ internal static class WindowsSettings
             throw new InvalidDataException("The Track setting must be a canonical track identifier.");
         return new SuiteSettings(ReadEndpoint(url), cadence, track,
             ReadDword(state, LastSuccessValue), ReadRetryAfter(state), registration);
+    }
+
+    internal static bool CanOpenLauncherSetupAutomatically(InstallScope? scope)
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (local.Length == 0 || programs.Length == 0)
+            return false;
+
+        string userDirectory = Path.Combine(local, "Programs", "Długosz", "Launcher");
+        string machineDirectory = Path.Combine(programs, "Długosz", "Launcher");
+        try
+        {
+            var selectedScope = scope ?? (File.Exists(Path.Combine(userDirectory, "Launcher.exe"))
+                ? InstallScope.User : InstallScope.Machine);
+            string selected = selectedScope == InstallScope.User ? userDirectory : machineDirectory;
+            string competing = selectedScope == InstallScope.User ? machineDirectory : userDirectory;
+            using var root = OpenBaseKey(selectedScope);
+            string? registered = ReadLauncherInstallationDirectory(root, selectedScope);
+            if (registered is null || !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(registered)),
+                    selected, StringComparison.OrdinalIgnoreCase) ||
+                (File.GetAttributes(selected) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory ||
+                !File.Exists(Path.Combine(selected, "Launcher.exe")))
+                return false;
+
+            // Setup can treat a retained versioned executable as an installation,
+            // even when its active alias and uninstall entry are absent.
+            try { _ = File.GetAttributes(competing); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return true; }
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     public static Guid GetInstallationId()
@@ -166,12 +202,8 @@ internal static class WindowsSettings
 
     private static SuiteRegistration? ReadLauncherRegistration(RegistryKey root, InstallScope scope)
     {
-        using var registration = root.OpenSubKey(LauncherUninstallKey);
-        string scopeName = scope == InstallScope.Machine ? "AllUsers" : "CurrentUser";
-        if (registration?.GetValue("LauncherRegistrationSchema") is not 1 ||
-            registration.GetValue("LauncherInstallScope") as string != scopeName ||
-            registration.GetValue("InstallLocation", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string directory ||
-            !Path.IsPathFullyQualified(directory))
+        string? directory = ReadLauncherInstallationDirectory(root, scope);
+        if (directory is null)
             return null;
 
         // The active executable may have changed since Programs and Features was registered.
@@ -188,6 +220,19 @@ internal static class WindowsSettings
         {
             return null;
         }
+    }
+
+    private static string? ReadLauncherInstallationDirectory(RegistryKey root, InstallScope scope)
+    {
+        using var registration = root.OpenSubKey(LauncherUninstallKey);
+        string scopeName = scope == InstallScope.Machine ? "AllUsers" : "CurrentUser";
+        if (registration?.GetValue("LauncherRegistrationSchema") is not 1 ||
+            registration.GetValue("LauncherInstallScope") as string != scopeName ||
+            registration.GetValue("InstallLocation", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string directory ||
+            !Path.IsPathFullyQualified(directory))
+            return null;
+
+        return directory;
     }
 
     private static string? ReadText(RegistryKey? key, string? name)

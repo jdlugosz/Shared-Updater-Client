@@ -18,7 +18,7 @@ Run the helper from the project directory.
 & .\src\Updater\bin\Release\net10.0-windows\Updater.exe Launcher --check
 ```
 
-The first command checks when due and opens a window only if it finds an upgrade for the installed application's package and selected track. The second checks immediately and opens the full package list. The green check marks the installed package, and bold identifies the automatic update choice. The **Track** picker saves the preference for this application and updates the bold row. Beta also considers the release on `current`, so a newer release can be the automatic choice while its row shows `current`.
+The first command checks when due. When it finds a signed Launcher upgrade for the installed copy and its track, it prepares the package and opens Launcher Setup for the user to complete. Other eligible updates can open the package list. The second command checks immediately and opens the full package list. The green check marks the installed package, and bold identifies the automatic update choice. The **Track** picker saves the preference for this application and updates the bold row. Beta also considers the release on `current`, so a newer release can be the automatic choice while its row shows `current`.
 
 Either command accepts `--scope user` or `--scope machine` to select the suite registration. Manual browsing works before an installer registers the suite. Checks use the machine UUID if present, then the per-user UUID, then Nil. Automatic checks save their success date in the current user's registry. Manual checks save the primary package's track labels and leave the automatic check schedule alone.
 
@@ -26,7 +26,7 @@ The tests run offline using an Atom feed emitted by the server for its example c
 
 The package window shows newer Shared Updater Client releases. Select the small **ⓘ** at the top right to reveal the running Update Client version. The Updater follows its own `current` track, and a newer compatible Setup appears in bold alongside the application's update choice. For a manual upgrade, download the signed Setup, close the Updater window, and run Setup.
 
-A due automatic check installs an eligible Updater upgrade before showing the application's packages, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. Windows may request elevation for an all-users installation.
+A due automatic check installs an eligible Updater upgrade first, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. Windows may request elevation for an all-users installation.
 
 ## Try a feed connection failure
 

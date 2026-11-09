@@ -18,6 +18,63 @@ internal static class LauncherInstaller
         artifact.DownloadUri.AbsolutePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
         SafeVersion(artifact.Version);
 
+    internal static bool CanInstall(string suite, Artifact artifact) =>
+        LauncherArchiveSignature.Available && Supports(suite, artifact);
+
+    internal static async Task<PreparedSetup> PrepareAsync(UpdateTransport transport, Artifact artifact,
+        CancellationToken cancellationToken, Action? beforeVerification = null)
+    {
+        var work = Directory.CreateTempSubdirectory("Dlugosz-Updater-Install-");
+        try
+        {
+            var archivePath = Path.Combine(work.FullName, "package.zip");
+            // The package browser's progress callback runs on its UI context.
+            await transport.DownloadAsync(artifact, archivePath, cancellationToken)
+                .ConfigureAwait(beforeVerification is not null);
+            beforeVerification?.Invoke();
+            var payload = work.CreateSubdirectory("payload");
+            using (var archive = File.Open(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken).ConfigureAwait(false);
+                await ExtractAsync(archive, artifact, payload.FullName, cancellationToken).ConfigureAwait(false);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return new PreparedSetup(work, payload);
+        }
+        catch
+        {
+            DeleteWorkDirectory(work);
+            throw;
+        }
+    }
+
+    private static void DeleteWorkDirectory(DirectoryInfo work)
+    {
+        try { work.Delete(recursive: true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload) : IDisposable
+    {
+        internal async Task RunAsync(IntPtr owner)
+        {
+            var start = new ProcessStartInfo(Path.Combine(payload.FullName, EntryPoint))
+            {
+                UseShellExecute = true,
+                WorkingDirectory = payload.FullName,
+                ErrorDialog = true,
+                ErrorDialogParentHandle = owner
+            };
+            using var setup = Process.Start(start) ?? throw new UpdateException("Windows did not start Launcher Setup.");
+            await setup.WaitForExitAsync().ConfigureAwait(false);
+            if (setup.ExitCode != 0)
+                throw new UpdateException($"Launcher Setup exited with code {setup.ExitCode}.");
+        }
+
+        public void Dispose() => DeleteWorkDirectory(work);
+    }
+
     internal static async Task ExtractAsync(Stream verifiedArchive, Artifact artifact, string stagingDirectory,
         CancellationToken cancellationToken)
     {
@@ -79,21 +136,6 @@ internal static class LauncherInstaller
                     cancellationToken).ConfigureAwait(false);
             }
         }
-    }
-
-    internal static async Task RunAsync(string stagingDirectory, IntPtr owner)
-    {
-        var start = new ProcessStartInfo(Path.Combine(stagingDirectory, EntryPoint))
-        {
-            UseShellExecute = true,
-            WorkingDirectory = stagingDirectory,
-            ErrorDialog = true,
-            ErrorDialogParentHandle = owner
-        };
-        using var setup = Process.Start(start) ?? throw new UpdateException("Windows did not start Launcher Setup.");
-        await setup.WaitForExitAsync().ConfigureAwait(false);
-        if (setup.ExitCode != 0)
-            throw new UpdateException($"Launcher Setup exited with code {setup.ExitCode}.");
     }
 
     private static async Task ExtractFileAsync(ZipArchiveEntry entry, string destination, byte[] buffer,

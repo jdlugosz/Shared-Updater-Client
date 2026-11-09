@@ -1,10 +1,14 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Security;
+using System.Security.Cryptography;
 
 namespace SharedUpdater;
 
 internal static class Program
 {
+    internal enum UpdatePresentation { None, PackageList, LauncherSetup }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -84,9 +88,54 @@ internal static class Program
             WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         }
         var upgrade = UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track);
-        if (manual || upgrade is not null)
+        bool canOpenSetup = !manual && upgrade is not null && LauncherInstaller.CanInstall(suite, upgrade) &&
+            WindowsSettings.CanOpenLauncherSetupAutomatically(scope);
+        var presentation = ChooseUpdatePresentation(manual, upgrade, canOpenSetup);
+        if (presentation == UpdatePresentation.LauncherSetup)
+            return OpenLauncherSetup(transport, upgrade!);
+        if (presentation == UpdatePresentation.PackageList)
             PackageBrowser.Show(feed, transport, settings, anchor);
         return 0;
+    }
+
+    internal static UpdatePresentation ChooseUpdatePresentation(bool manual, Artifact? upgrade, bool canOpenSetup)
+    {
+        if (manual)
+            return UpdatePresentation.PackageList;
+        if (upgrade is null)
+            return UpdatePresentation.None;
+        return canOpenSetup ? UpdatePresentation.LauncherSetup : UpdatePresentation.PackageList;
+    }
+
+    private static int OpenLauncherSetup(UpdateTransport transport, Artifact upgrade)
+    {
+        try
+        {
+            using var setup = LauncherInstaller.PrepareAsync(transport, upgrade, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            // Start the interactive installer on the Updater's STA thread.
+            setup.RunAsync(IntPtr.Zero).GetAwaiter().GetResult();
+            return 0;
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223)
+        {
+            return 0;
+        }
+        catch (Exception error) when (error is UpdateException or InvalidDataException or Win32Exception or
+            IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            var detail = error switch
+            {
+                UpdateException failure => failure.Message,
+                InvalidDataException => "The installer archive couldn’t be opened safely.",
+                CryptographicException => "The installer’s publisher signature couldn’t be verified.",
+                Win32Exception => "Windows couldn’t start Setup.",
+                _ => "Couldn’t prepare Setup in the temporary folder."
+            };
+            ShowError($"Could not open Launcher Setup automatically.\n\n{detail}\n\n" +
+                "Open Launcher’s About window and choose Check now to try again.");
+            return 1;
+        }
     }
 
     private static bool RetryManualCheck(UpdateException failure)

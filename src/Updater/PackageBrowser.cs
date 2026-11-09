@@ -321,14 +321,12 @@ internal sealed class PackageBrowser : Form
         bool ready = transfer is null && SelectedArtifact is not null;
         information.Enabled = ready;
         download.Enabled = ready;
-        bool canInstall = SelectedArtifact is { } artifact && CanInstall(artifact);
+        bool canInstall = SelectedArtifact is { } artifact && LauncherInstaller.CanInstall(feed.Suite, artifact);
         install.Visible = canInstall;
         install.Enabled = ready && canInstall;
         cancel.Enabled = transfer is not null && !setupRunning;
         tracks.Enabled = transfer is null;
     }
-
-    private bool CanInstall(Artifact artifact) => LauncherArchiveSignature.Available && LauncherInstaller.Supports(feed.Suite, artifact);
 
     private void OpenInformationPage()
     {
@@ -368,7 +366,7 @@ internal sealed class PackageBrowser : Form
     private async Task DownloadSelectedAsync(bool installAfterDownload)
     {
         if (transfer is not null || SelectedArtifact is not { } artifact ||
-            (installAfterDownload && !CanInstall(artifact)))
+            (installAfterDownload && !LauncherInstaller.CanInstall(feed.Suite, artifact)))
             return;
 
         var destination = installAfterDownload ? null : ChooseDownloadPath(artifact);
@@ -429,31 +427,14 @@ internal sealed class PackageBrowser : Form
 
     private async Task InstallPackageAsync(Artifact artifact, CancellationToken cancellationToken)
     {
-        var work = Directory.CreateTempSubdirectory("Dlugosz-Updater-Install-");
-        try
-        {
-            var archivePath = Path.Combine(work.FullName, "package.zip");
-            await transport.DownloadAsync(artifact, archivePath, cancellationToken);
-            status.Text = "Verifying the publisher and extracting Setup…";
-            var payload = work.CreateSubdirectory("payload");
-            using (var archive = File.Open(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken);
-                await LauncherInstaller.ExtractAsync(archive, artifact, payload.FullName, cancellationToken);
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-            setupRunning = true;
-            UpdateButtons();
-            status.Text = "Follow Launcher Setup to install the update.";
-            await LauncherInstaller.RunAsync(payload.FullName, Handle);
-            status.Text = "Launcher Setup closed.";
-        }
-        finally
-        {
-            try { work.Delete(recursive: true); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
+        using var setup = await LauncherInstaller.PrepareAsync(transport, artifact, cancellationToken,
+            () => status.Text = "Verifying the publisher and extracting Setup…");
+        cancellationToken.ThrowIfCancellationRequested();
+        setupRunning = true;
+        UpdateButtons();
+        status.Text = "Follow Launcher Setup to install the update.";
+        await setup.RunAsync(Handle);
+        status.Text = "Launcher Setup closed.";
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
