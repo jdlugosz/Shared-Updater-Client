@@ -21,6 +21,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
+    ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
     ("Feed checks report communication failures and can recover", RetryFeedAsync),
     ("Installation IDs preserve tagged and externally assigned UUIDs", CheckInstallationIdsAsync),
@@ -236,6 +237,18 @@ static void CheckCadence()
     Require(UpdatePolicy.IsDue(30, today + 1, null, now), "A future stored day can recover after clock rollback.");
     Require(!UpdatePolicy.IsDue(30, null, now.AddMinutes(5), now), "Retry backoff delays a due check.");
     Require(UpdatePolicy.IsDue(30, null, now.AddMinutes(-1), now), "An expired retry permits a due check.");
+}
+
+static void CheckRetryDelay()
+{
+    var now = new DateTimeOffset(2026, 11, 7, 12, 0, 0, TimeSpan.Zero);
+    var retry = now.AddHours(1);
+    Require(UpdatePolicy.AutomaticRetryTime(now, null) == retry, "A feed failure waits one hour.");
+    Require(UpdatePolicy.AutomaticRetryTime(now, now.AddMinutes(30)) == retry, "An early Retry-After keeps the one-hour delay.");
+    Require(UpdatePolicy.AutomaticRetryTime(now, now.AddHours(2)) == now.AddHours(2), "A later Retry-After delays the retry.");
+    Require(UpdatePolicy.AutomaticRetryTime(now, now.AddDays(2)) == now.AddDays(1), "Retry-After is capped at one day.");
+    Require(!UpdatePolicy.IsDue(30, null, retry, retry.AddTicks(-1)) && UpdatePolicy.IsDue(30, null, retry, retry),
+        "An automatic check becomes due at the retry deadline.");
 }
 
 static void CollectTracks()

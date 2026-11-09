@@ -68,7 +68,8 @@ internal static class Program
                 if (manual && RetryManualCheck(failure))
                     continue;
                 if (!manual)
-                    WindowsSettings.RecordAutomaticRetry(suite, RetryTime(failure, DateTimeOffset.UtcNow));
+                    WindowsSettings.RecordAutomaticRetry(suite,
+                        UpdatePolicy.AutomaticRetryTime(DateTimeOffset.UtcNow, failure.RetryAfter));
                 return 1;
             }
         }
@@ -102,15 +103,6 @@ internal static class Program
             Buttons = { retry, dismiss },
             DefaultButton = retry
         }) == retry;
-    }
-
-    private static DateTimeOffset RetryTime(UpdateException failure, DateTimeOffset now)
-    {
-        var retry = now.AddMinutes(Random.Shared.Next(15, 31));
-        if (failure.RetryAfter is not DateTimeOffset requested || requested <= retry)
-            return retry;
-        var latest = now.AddDays(1);
-        return requested < latest ? requested : latest;
     }
 
     internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,

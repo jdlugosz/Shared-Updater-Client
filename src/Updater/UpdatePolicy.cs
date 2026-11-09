@@ -16,6 +16,16 @@ internal static class UpdatePolicy
     internal static uint CheckDay(DateTimeOffset now) =>
         (uint)(now.ToFileTime() / TimeSpan.TicksPerDay);
 
+    internal static DateTimeOffset AutomaticRetryTime(DateTimeOffset now, DateTimeOffset? retryAfter)
+    {
+        var earliest = now.AddHours(1);
+        if (retryAfter is not DateTimeOffset requested || requested <= earliest)
+            return earliest;
+
+        var latest = now.AddDays(1);
+        return requested < latest ? requested : latest;
+    }
+
     internal static bool IsDue(uint cadence, uint? lastSuccessDay, DateTimeOffset? retryAfter, DateTimeOffset now)
     {
         if (cadence == 0 || (retryAfter > now && retryAfter <= now.AddDays(1)))
