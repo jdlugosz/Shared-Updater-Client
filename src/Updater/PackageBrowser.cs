@@ -12,6 +12,7 @@ internal sealed class PackageBrowser : Form
     private readonly UpdateTransport transport;
     private readonly AtomFeed feed;
     private readonly SuiteRegistration? registration;
+    private readonly Artifact? updaterUpgrade;
     private readonly Font upgradeFont;
     private string track;
     private ImageList? rowImages;
@@ -54,6 +55,7 @@ internal sealed class PackageBrowser : Form
         this.transport = transport;
         this.feed = feed;
         registration = settings.Registration;
+        updaterUpgrade = UpdatePolicy.FindUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion, UpdatePolicy.NativePlatform);
         track = settings.Track;
         upgradeFont = new Font(packages.Font, FontStyle.Bold);
         Text = $"Updates for {feed.Suite}";
@@ -205,7 +207,7 @@ internal sealed class PackageBrowser : Form
         }
         packages.EndUpdate();
 
-        var initial = MarkAutomaticChoice() ?? packages.Items.Cast<ListViewItem>().FirstOrDefault(item => item.ImageIndex == 1) ??
+        var initial = MarkUpdateChoices() ?? packages.Items.Cast<ListViewItem>().FirstOrDefault(item => item.ImageIndex == 1) ??
             (packages.Items.Count == 0 ? null : packages.Items[0]);
         if (initial is not null)
         {
@@ -219,19 +221,25 @@ internal sealed class PackageBrowser : Form
         }
     }
 
-    private ListViewItem? MarkAutomaticChoice()
+    private ListViewItem? MarkUpdateChoices()
     {
         var upgrade = UpdatePolicy.FindUpgrade(feed, registration, UpdatePolicy.NativePlatform, track);
-        ListViewItem? chosen = null;
+        ListViewItem? applicationChoice = null;
+        ListViewItem? updaterChoice = null;
         foreach (ListViewItem item in packages.Items)
         {
-            bool automaticChoice = ((Artifact)item.Tag!).Id == upgrade?.Id;
-            item.Font = automaticChoice ? upgradeFont : packages.Font;
-            if (automaticChoice)
-                chosen = item;
+            var id = ((Artifact)item.Tag!).Id;
+            bool applicationUpdate = id == upgrade?.Id;
+            bool updaterUpdate = id == updaterUpgrade?.Id;
+            item.Font = applicationUpdate || updaterUpdate ? upgradeFont : packages.Font;
+            if (applicationUpdate)
+                applicationChoice = item;
+            if (updaterUpdate)
+                updaterChoice = item;
         }
+        var chosen = applicationChoice ?? updaterChoice;
         status.Text = feed.Artifacts.Count == 0 ? "No packages are available." :
-            chosen is not null ? "The automatic update choice is in bold." :
+            chosen is not null ? "Available updates are in bold." :
             "Select a package to see its information page or download it.";
         return chosen;
     }
@@ -244,7 +252,7 @@ internal sealed class PackageBrowser : Form
         {
             WindowsSettings.RecordTrack(feed.Suite, selection);
             track = selection;
-            MarkAutomaticChoice();
+            MarkUpdateChoices();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
         {

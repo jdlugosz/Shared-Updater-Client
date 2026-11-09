@@ -14,6 +14,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
     ("Beta also follows newer current releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
+    ("Updater releases use the running version and their own current track", () => RunSync(ChooseUpdaterUpgrade)),
     ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
     ("Known tracks describe the primary package in the manual feed", () => RunSync(CollectTracks)),
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
@@ -155,6 +156,30 @@ static void MatchInstalled()
         !UpdatePolicy.IsInstalled(artifact, installed, "windows-arm64"), "Companions and foreign platforms do not match.");
     Require(UpdatePolicy.IsInstalled(artifact with { Platform = "any" }, installed, "windows-arm64"),
         "An any-platform artifact can match.");
+}
+
+static void ChooseUpdaterUpgrade()
+{
+    var launcher = Parse(FeedFixture()).Artifacts.Single() with { Build = "launcher-beta", Version = "2.0", Tracks = ["beta"] };
+    var current = launcher with { Package = "shared-updater", Build = "updater-current", Version = "1.0.8", Tracks = ["current"] };
+    var beta = current with { Build = "updater-beta", Version = "3.0", Tracks = ["beta"] };
+    var archive = current with { Build = "updater-archive", Version = "4.0", Tracks = [] };
+    var any = current with { Build = "updater-any", Version = "1.0.9", Platform = "any" };
+    var feed = new AtomFeed("launcher", "test", [launcher, beta, archive, any, current]);
+    var installed = new SuiteRegistration("launcher", "1.0", null);
+
+    Require(Version.TryParse(UpdatePolicy.RunningUpdaterVersion, out _), "The executing assembly supplies a numeric file version.");
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.7.0", "windows-x64") == current &&
+        UpdatePolicy.FindUpgrade(feed, installed, "windows-x64", "beta") == launcher,
+        "Both updates qualify independently while Launcher follows beta.");
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.8.0", "windows-x64") is null,
+        "The same installed version does not qualify and the exact platform takes precedence.");
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed, "1.0.7.0", "windows-arm64") == any,
+        "The any-platform current setup is the fallback.");
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed with { Artifacts = [current with { Requirements = ["unknown"] }] },
+        "1.0.7.0", "windows-x64") is null, "An incompatible updater is not highlighted.");
+    Require(UpdatePolicy.FindUpdaterUpgrade(feed, null, "windows-x64") is null,
+        "Unknown running version does not qualify.");
 }
 
 static void CheckCadence()

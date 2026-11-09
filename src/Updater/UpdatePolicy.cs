@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace SharedUpdater;
@@ -7,6 +8,7 @@ internal static class UpdatePolicy
 {
     internal const string CurrentTrack = "current";
     private const string BetaTrack = "beta";
+    private const string UpdaterPackage = "shared-updater";
 
     internal static uint CheckDay(DateTimeOffset now) =>
         (uint)(now.ToFileTime() / TimeSpan.TicksPerDay);
@@ -27,6 +29,13 @@ internal static class UpdatePolicy
         Architecture.Arm64 => "windows-arm64",
         _ => "any",
     };
+
+    internal static string? RunningUpdaterVersion =>
+        typeof(UpdatePolicy).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
+
+    internal static Artifact? FindUpdaterUpgrade(AtomFeed feed, string? runningVersion, string platform) =>
+        runningVersion is null ? null :
+            FindUpgrade(feed, new SuiteRegistration(UpdaterPackage, runningVersion, null), platform, CurrentTrack);
 
     internal static string[] KnownTracks(AtomFeed feed, SuiteRegistration? installed)
     {

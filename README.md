@@ -24,6 +24,8 @@ Either command accepts `--scope user` or `--scope machine` to select the suite r
 
 The tests run offline using an Atom feed emitted by the server for its example catalog and controlled HTTP responses. See [DESIGN.md](DESIGN.md) for the integration contract, security model, and remaining milestones.
 
+When the feed offers a newer Shared Updater Client, its row can be bold alongside the application update. The updater follows its own `current` track. To upgrade, download its signed Setup, close the Updater window, and run Setup.
+
 ## Try a feed connection failure
 
 From the project directory in 64-bit PowerShell, run a manual check for a temporary suite whose HTTPS endpoint is a closed loopback port. The normal Launcher check and its preferences stay separate from this test.
