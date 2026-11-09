@@ -268,6 +268,10 @@ static void FilterUpdaterArtifacts()
 
 static void CheckCadence()
 {
+    Require(UpdatePolicy.DefaultCadenceDays(null) == 30 && UpdatePolicy.DefaultCadenceDays("release") == 30 &&
+        UpdatePolicy.DefaultCadenceDays("beta") == 7 && UpdatePolicy.DefaultCadenceDays("development") == 1 &&
+        UpdatePolicy.DefaultCadenceDays("alpha") == 1 && UpdatePolicy.DefaultCadenceDays("FredWIP*") == 1,
+        "Release, Beta, and other tracks get the documented defaults.");
     var epoch = new DateTimeOffset(1601, 1, 2, 1, 0, 0, TimeSpan.FromHours(2));
     Require(UpdatePolicy.CheckDay(epoch) == 0 && UpdatePolicy.CheckDay(epoch.AddHours(1)) == 1,
         "Cadence day changes at midnight UTC.");
@@ -277,6 +281,8 @@ static void CheckCadence()
     Require(UpdatePolicy.IsDue(30, null, null, now), "No prior success is due.");
     Require(!UpdatePolicy.IsDue(30, today - 29, null, now), "A recent success is not due.");
     Require(UpdatePolicy.IsDue(30, today - 30, null, now), "The cadence boundary is due.");
+    Require(UpdatePolicy.IsDue(3, today - 5, null, now) && !UpdatePolicy.IsDue(7, today - 5, null, now),
+        "Changing the interval changes when the same last automatic check becomes due.");
     Require(UpdatePolicy.IsDue(30, today + 1, null, now), "A future stored day can recover after clock rollback.");
     Require(!UpdatePolicy.IsDue(30, null, now.AddMinutes(5), now), "Retry backoff delays a due check.");
     Require(UpdatePolicy.IsDue(30, null, now.AddMinutes(-1), now), "An expired retry permits a due check.");

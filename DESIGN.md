@@ -28,7 +28,7 @@ Resolve each preference independently from suite, user-wide, then built-in value
 | Preference | Type | Built-in value and behavior |
 | --- | --- | --- |
 | `URLOverride` | `REG_SZ` | `https://updates.dlugosz.enterprises/`. Accept an HTTPS origin, optionally with a port. An empty suite value selects the built-in origin even if the user-wide value specifies a mirror. |
-| `CadenceDays` | `REG_DWORD` | 30 days. Zero disables automatic checks. |
+| `CadenceDays` | `REG_DWORD` | Legacy suite or user-wide override. A value saved through **Check every** takes precedence for its suite and track. Defaults are 30 days for `release`, 7 for `beta`, and 1 for other tracks. Zero disables automatic checks. |
 | `Track` | `REG_SZ` | With no saved preference, follow `release` when offered. Choose a track in the package browser. |
 
 A successful automatic response, including a valid empty feed, updates `LastSuccessfulAutomaticCheckDay` to the number of whole UTC days since January 1, 1601. This is FILETIME divided by 864,000,000,000. A missing or future success date makes the next automatic check due. A failed automatic check preserves the successful date and saves a retry time as UTC FILETIME ticks. Wait at least one hour, honor a later HTTP 503 Retry-After up to one day, and disregard a stored retry more than a day ahead after a clock change. The helper exits between invocations. An automatic retry happens on the next caller invocation after the delay. Manual checks leave both automatic values alone. The older `LastSuccessfulCheckDay` mixed both modes, so the new automatic date starts with the first successful automatic check.
@@ -56,6 +56,8 @@ Offer **Download** for every artifact the client can verify. Offer **Install** f
 ## Proposed recovery
 
 Record the active and previous successful installation for each exact copy, including its scope, package, immutable build ID, platform artifact, and verified digest. The installer owns this record so it also captures manual and offline installations. Record a transition when setup has committed and the registered active build confirms the result. A download, a canceled setup, or a failed setup leaves the successful history intact.
+
+After a verified Launcher update, show a nonmodal **Długosz Launcher** review pane owned by the Updater. Include the old and new versions, the installation scope, and whether the update started automatically. Offer **Keep this version**, **Roll back to <version>…**, and **More options**. Keep the pane on top during the trial and release that setting before opening Setup or elevation UI. Closing means **Review later**. The same pending decision reopens on the next **About → Check now** or from an independent **Update history & recovery** shortcut, even if Launcher cannot start. A pending review pauses automatic installation for that copy. Keep one verified previous build available after acceptance.
 
 **Roll back** should show the exact previous build and use a retained verified installer or fetch the same archived artifact. Launcher already has an executable-only rollback for a retained build. Use the archived setup if companion files must be restored as well, and preserve the user’s profile. A publisher-designated previous-good build can be offered as a labeled fallback when local history is unavailable.
 

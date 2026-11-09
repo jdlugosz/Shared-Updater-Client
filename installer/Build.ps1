@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string] $Version = '1.0.13',
+    [string] $Version = '1.0.14',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',

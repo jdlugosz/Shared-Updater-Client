@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security;
+using System.Text;
 using Microsoft.Win32;
 
 namespace SharedUpdater;
@@ -23,6 +24,7 @@ internal static class WindowsSettings
     private const string LauncherUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Dlugosz.Launcher";
     private const string LastSuccessValue = "LastSuccessfulAutomaticCheckDay";
     private const string RetryAfterValue = "AutomaticRetryAfterUtc";
+    private const string CadenceValue = "CadenceDays";
     private static readonly Uri DefaultEndpoint = new("https://updates.dlugosz.enterprises/");
 
     public static SuiteSettings Read(string suite, InstallScope? explicitScope = null)
@@ -35,10 +37,8 @@ internal static class WindowsSettings
         using var user = OpenUpdaterKey(InstallScope.User);
         using var state = user?.OpenSubKey(suite);
         string? url = ReadText(state, "URLOverride") ?? ReadText(user, "URLOverride");
-        uint cadence = ReadDword(state, "CadenceDays") ?? ReadDword(user, "CadenceDays") ?? 30;
         string? track = ReadText(state, "Track") ?? ReadText(user, "Track");
-        if (track is not null && !Protocol.IsTrackLabel(track))
-            throw new InvalidDataException("The Track setting must be a valid track label.");
+        uint cadence = ReadCadenceDays(state, user, track);
         string[] knownTracks = state?.GetValue("KnownTracks") is string[] savedLabels
             ? [.. savedLabels.Where(Protocol.IsTrackLabel)] : [];
         return new SuiteSettings(ReadEndpoint(url), cadence, track, knownTracks,
@@ -131,6 +131,35 @@ internal static class WindowsSettings
 
         using var state = CreateStateKey(suite);
         state.SetValue("Track", track, RegistryValueKind.String);
+    }
+
+    internal static uint ReadCadenceDays(string suite, string? track)
+    {
+        suite = CanonicalSuite(suite);
+        using var user = OpenUpdaterKey(InstallScope.User);
+        using var state = user?.OpenSubKey(suite);
+        return ReadCadenceDays(state, user, track);
+    }
+
+    internal static void RecordCadenceDays(string suite, string? track, uint days)
+    {
+        string value = TrackCadenceValue(track);
+        using var state = CreateStateKey(suite);
+        state.SetValue(value, unchecked((int)days), RegistryValueKind.DWord);
+    }
+
+    private static uint ReadCadenceDays(RegistryKey? state, RegistryKey? user, string? track) =>
+        ReadDword(state, TrackCadenceValue(track)) ?? ReadDword(state, CadenceValue) ??
+        ReadDword(user, CadenceValue) ?? UpdatePolicy.DefaultCadenceDays(track);
+
+    private static string TrackCadenceValue(string? track)
+    {
+        string label = track ?? UpdatePolicy.ReleaseTrack;
+        if (!Protocol.IsTrackLabel(label))
+            throw new InvalidDataException("The Track setting must be a valid track label.");
+
+        // Registry value names ignore case, but track labels do not.
+        return $"{CadenceValue}.{Convert.ToHexString(Encoding.ASCII.GetBytes(label))}";
     }
 
     public static IDisposable? TryAcquire(string suite)

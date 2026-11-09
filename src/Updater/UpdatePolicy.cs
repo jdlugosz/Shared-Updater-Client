@@ -14,6 +14,13 @@ internal static class UpdatePolicy
     internal const string UpdaterPackage = "shared-updater";
     private const int MaximumUpdaterSetupBytes = 64 * 1024 * 1024;
 
+    internal static uint DefaultCadenceDays(string? track) => (track ?? ReleaseTrack) switch
+    {
+        ReleaseTrack => 30,
+        BetaTrack => 7,
+        _ => 1,
+    };
+
     internal static uint CheckDay(DateTimeOffset now) =>
         (uint)(now.ToFileTime() / TimeSpan.TicksPerDay);
 

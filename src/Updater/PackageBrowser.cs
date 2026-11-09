@@ -10,6 +10,7 @@ namespace SharedUpdater;
 internal sealed class PackageBrowser : Form
 {
     private const string VersionIcon = "ⓘ";
+    private const int RowTipDuration = 30_000;
     private enum RowMarker { None, Installed, Older, Downloaded }
 
     private readonly UpdateTransport transport;
@@ -23,7 +24,9 @@ internal sealed class PackageBrowser : Form
     private readonly Artifact? updaterUpgrade;
     private readonly Font upgradeFont;
     private string? track;
+    private uint cadenceDays;
     private ImageList? rowImages;
+    private ListViewItem? hoveredRow;
     private readonly ListView packages = new()
     {
         Dock = DockStyle.Fill,
@@ -33,13 +36,20 @@ internal sealed class PackageBrowser : Form
         MultiSelect = false,
         HeaderStyle = ColumnHeaderStyle.Nonclickable,
         OwnerDraw = true,
-        ShowItemToolTips = true,
         AccessibleName = "Available packages"
     };
     private readonly ComboBox tracks = new()
     {
         DropDownStyle = ComboBoxStyle.DropDownList, Width = 100, DropDownWidth = 220, AccessibleName = "Update track"
     };
+    private readonly NumericUpDown cadence = new()
+    {
+        Width = 58, Maximum = uint.MaxValue, AccessibleName = "Days between automatic checks",
+        AccessibleDescription = "Enter zero to turn off automatic checks."
+    };
+    private readonly Label cadenceCaption = new() { Text = "Check &every", AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly ToolTip rowTip = new() { ShowAlways = true };
+    private readonly System.Windows.Forms.Timer rowTipDelay = new() { Interval = 450 };
     private readonly Button information = new() { Text = "Open &information page", AutoSize = true };
     private readonly Button download = new() { Text = "&Download…", AutoSize = true };
     private readonly Button install = new() { Text = "&Install…", AutoSize = true };
@@ -77,20 +87,26 @@ internal sealed class PackageBrowser : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
         ClientSize = new Size(850, 440);
-        MinimumSize = new Size(560, 300);
+        MinimumSize = new Size(560, 350);
 
         packages.Columns.Add("Title", 235);
         packages.Columns.Add("Version", 85);
         packages.Columns.Add("Platform", 112);
-        packages.Columns.Add("Track", 85);
-        packages.Columns.Add("Status", 126);
+        packages.Columns.Add("Track", 125);
+        packages.Columns.Add("Status", 158);
         packages.DrawColumnHeader += (_, e) => DrawColumnHeader(e);
         packages.DrawItem += (_, e) => e.DrawDefault = true;
         packages.DrawSubItem += (_, e) => e.DrawDefault = true;
+        packages.MouseMove += (_, e) => SetHoveredRow(RowAt(e.Location));
+        packages.MouseLeave += (_, _) => SetHoveredRow(null);
+        packages.MouseWheel += (_, _) => SetHoveredRow(null);
+        packages.MouseDown += (_, _) => SetHoveredRow(null);
+        Deactivate += (_, _) => SetHoveredRow(null);
+        rowTipDelay.Tick += (_, _) => ShowRowTip();
 
         var preferences = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
+            Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
         };
         var installed = new Label
         {
@@ -107,10 +123,21 @@ internal sealed class PackageBrowser : Form
         tracks.SelectedIndex = tracks.Items.IndexOf(track ?? UpdatePolicy.ReleaseTrack);
         tracks.SelectionChangeCommitted += (_, _) => ChangeTrack();
         trackPreference.Controls.AddRange([trackLabel, tracks]);
-        preferences.Controls.AddRange([installed, trackPreference]);
+        var cadencePreference = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Left,
+            WrapContents = false, Margin = new Padding(8, 0, 0, 0)
+        };
+        var daysLabel = new Label { Text = "days", AutoSize = true, Anchor = AnchorStyles.Left };
+        cadence.Anchor = AnchorStyles.Left;
+        DisplayCadence(settings.CadenceDays);
+        cadence.ValueChanged += (_, _) => ChangeCadence();
+        cadencePreference.Controls.AddRange([cadenceCaption, cadence, daysLabel]);
+        preferences.Controls.AddRange([installed, trackPreference, cadencePreference]);
         packages.HandleCreated += (_, _) => RefreshRowImages(preferences);
         packages.DpiChangedAfterParent += (_, _) => RefreshRowImages(preferences);
-        var header = CreateHeader(preferences);
+        var headerRow = new RowStyle(SizeType.Absolute, cadence.Height + cadence.Margin.Vertical);
+        var header = CreateHeader(preferences, headerRow);
 
         var actions = new FlowLayoutPanel
         {
@@ -128,7 +155,7 @@ internal sealed class PackageBrowser : Form
             Padding = new Padding(10) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(headerRow);
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
@@ -163,7 +190,7 @@ internal sealed class PackageBrowser : Form
     private Artifact? SelectedArtifact =>
         packages.SelectedItems.Count == 1 ? (Artifact?)packages.SelectedItems[0].Tag : null;
 
-    private TableLayoutPanel CreateHeader(FlowLayoutPanel preferences)
+    private TableLayoutPanel CreateHeader(FlowLayoutPanel preferences, RowStyle headerRow)
     {
         const string reveal = "Show Updater Client version and packages";
         var version = new Button
@@ -171,52 +198,57 @@ internal sealed class PackageBrowser : Form
             Text = VersionIcon, AccessibleName = reveal, FlatStyle = FlatStyle.Flat, AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(26, 24),
             ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SystemColors.GrayText,
-            Anchor = AnchorStyles.Right, UseMnemonic = false
+            Anchor = AnchorStyles.Top | AnchorStyles.Right, UseMnemonic = false
         };
         version.FlatAppearance.BorderSize = 0;
 
         var header = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2, RowCount = 2, Margin = Padding.Empty
+            Dock = DockStyle.Fill,
+            ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         header.Controls.Add(preferences, 0, 0);
         header.Controls.Add(version, 1, 0);
 
-        void FitVersion()
+        void FitHeader()
         {
-            int preferred = preferences.GetPreferredSize(Size.Empty).Width + preferences.Margin.Horizontal +
-                version.GetPreferredSize(Size.Empty).Width + version.Margin.Horizontal;
-            bool wrap = showUpdaterArtifacts && preferred > header.ClientSize.Width;
-            int row = wrap ? 1 : 0;
-            if (header.GetRow(version) == row)
+            if (header.IsDisposed)
                 return;
+            var button = version.GetPreferredSize(Size.Empty);
+            int available = Math.Max(1, header.ClientSize.Width - button.Width - version.Margin.Horizontal);
+            var left = preferences.GetPreferredSize(new Size(available, 0));
+            int height = Math.Max(left.Height, button.Height + version.Margin.Vertical);
+            if (headerRow.Height != height)
+                headerRow.Height = height;
+        }
 
-            header.SuspendLayout();
-            header.SetColumnSpan(preferences, wrap ? 2 : 1);
-            header.SetColumnSpan(version, wrap ? 2 : 1);
-            header.SetCellPosition(version, new TableLayoutPanelCellPosition(wrap ? 0 : 1, row));
-            header.ResumeLayout();
+        void QueueHeaderFit()
+        {
+            // The parent table must finish assigning the new width before measuring wrapped controls.
+            if (header.IsHandleCreated)
+                header.BeginInvoke(FitHeader);
         }
 
         void UpdateVersionButton()
         {
+            cadenceCaption.Visible = !showUpdaterArtifacts;
             version.Text = showUpdaterArtifacts ? $"Updater Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
             version.AccessibleName = showUpdaterArtifacts ? version.Text : reveal;
             version.AccessibleDescription = showUpdaterArtifacts ? "Hide Updater Client version and packages." : null;
         }
 
         UpdateVersionButton();
-        header.SizeChanged += (_, _) => FitVersion();
+        header.HandleCreated += (_, _) => QueueHeaderFit();
+        header.SizeChanged += (_, _) => QueueHeaderFit();
+        preferences.PaddingChanged += (_, _) => QueueHeaderFit();
         version.Click += (_, _) =>
         {
             showUpdaterArtifacts = !showUpdaterArtifacts;
             UpdateVersionButton();
-            FitVersion();
+            QueueHeaderFit();
             if (RefreshPackages() is { } selected)
                 SelectPackage(selected);
             UpdateButtons();
@@ -292,6 +324,7 @@ internal sealed class PackageBrowser : Form
     private ListViewItem? RefreshPackages()
     {
         var selection = SelectedArtifact;
+        SetHoveredRow(null);
         string platform = UpdatePolicy.NativePlatform;
         string primary = registration?.Package ?? feed.Suite;
         var updaterRegistration = runningUpdaterVersion is null ? null :
@@ -338,12 +371,14 @@ internal sealed class PackageBrowser : Form
                     UpdatePolicy.IsOlder(artifact, packageRegistration, platform) ? RowMarker.Older :
                     saved is not null ? RowMarker.Downloaded : RowMarker.None;
                 string markerText = MarkerText(marker);
+                string trackNames = string.Join(", ", artifact.Tracks);
                 var item = new ListViewItem(
-                    [artifact.DisplayTitle, artifact.Version, artifact.Platform, string.Join(", ", artifact.Tracks), markerText],
+                    [artifact.DisplayTitle, artifact.Version, artifact.Platform, trackNames, markerText],
                     (int)marker, group)
                 {
                     Tag = artifact,
                     ToolTipText = artifact.Title + (markerText.Length == 0 ? "" : $"\r\n{markerText}") +
+                        (trackNames.Length == 0 ? "" : $"\r\nTrack {trackNames}") +
                         (saved is null ? "" : $"\r\nSaved {saved.CompletedUtc.LocalDateTime:g}\r\n{saved.Path}") +
                         (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}")
                 };
@@ -365,6 +400,33 @@ internal sealed class PackageBrowser : Form
         RowMarker.Downloaded => "Downloaded before",
         _ => "",
     };
+
+    private ListViewItem? RowAt(Point point)
+    {
+        if (!packages.ClientRectangle.Contains(point))
+            return null;
+        // The native hit test stops at the last column. The remaining space still belongs to the row.
+        return packages.HitTest(point).Item ?? packages.HitTest(TitleInset / 2, point.Y).Item;
+    }
+
+    private void SetHoveredRow(ListViewItem? item)
+    {
+        if (item == hoveredRow)
+            return;
+        rowTipDelay.Stop();
+        rowTip.Hide(packages);
+        hoveredRow = item;
+        if (item is not null)
+            rowTipDelay.Start();
+    }
+
+    private void ShowRowTip()
+    {
+        rowTipDelay.Stop();
+        Point pointer = packages.PointToClient(Cursor.Position);
+        if (hoveredRow is { } item && RowAt(pointer) == item)
+            rowTip.Show(item.ToolTipText, packages, pointer.X + 12, pointer.Y + 20, RowTipDuration);
+    }
 
     private static void SelectPackage(ListViewItem item)
     {
@@ -412,14 +474,41 @@ internal sealed class PackageBrowser : Form
             return;
         try
         {
+            uint days = WindowsSettings.ReadCadenceDays(feed.Suite, selection);
             WindowsSettings.RecordTrack(feed.Suite, selection);
             track = selection;
+            DisplayCadence(days);
             MarkUpdateChoices();
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
         {
             tracks.SelectedIndex = tracks.Items.IndexOf(track ?? UpdatePolicy.ReleaseTrack);
             status.Text = "Couldn’t save the update track. The previous track is still selected.";
+        }
+    }
+
+    private void DisplayCadence(uint days)
+    {
+        cadenceDays = days;
+        cadence.Value = days;
+    }
+
+    private void ChangeCadence()
+    {
+        uint days = (uint)cadence.Value;
+        if (days == cadenceDays)
+            return;
+        try
+        {
+            WindowsSettings.RecordCadenceDays(feed.Suite, track, days);
+            cadenceDays = days;
+            status.Text = days == 0 ? "Automatic checks are off." :
+                days == 1 ? "Automatic checks are scheduled daily." : $"Automatic checks are scheduled every {days} days.";
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
+        {
+            DisplayCadence(cadenceDays);
+            status.Text = "Couldn’t save the automatic check interval.";
         }
     }
 
@@ -433,6 +522,7 @@ internal sealed class PackageBrowser : Form
         install.Enabled = ready && canInstall;
         cancel.Enabled = transfer is not null && !setupRunning;
         tracks.Enabled = transfer is null && tracks.Items.Count > 0;
+        cadence.Enabled = transfer is null;
     }
 
     private bool CanInstall(Artifact artifact) =>
@@ -569,6 +659,7 @@ internal sealed class PackageBrowser : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        _ = cadence.Value;
         if (transfer is not null)
         {
             e.Cancel = true;
@@ -584,6 +675,8 @@ internal sealed class PackageBrowser : Form
         if (disposing)
         {
             rowImages?.Dispose();
+            rowTipDelay.Dispose();
+            rowTip.Dispose();
             upgradeFont.Dispose();
         }
     }
