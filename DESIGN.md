@@ -67,6 +67,14 @@ Keep the verified previous numbered EXE while review is pending. Prerelease Setu
 
 After a confirmed rollback, remember the rejected build for that installation. Also provide **Skip this build** and an explicit way to clear the skip. Match on package and immutable build ID so the skip survives a track change and later builds can still be offered. Exclude skipped builds when choosing a rollback target. The publisher can move a widely problematic build off a track while keeping its archive available for recovery. A future hard revocation would also need to block recovery from a cached copy.
 
+### Windows maintenance entry points
+
+Give each registered Launcher installation a maintenance entry that works even if Launcher cannot start. Prefer **Change** or **Modify** in Windows where the custom installer supports it. Where Windows offers only **Uninstall**, use the interactive uninstaller to open a chooser with **Reinstall this version…**, the verified rollback option when available, and an explicit **Uninstall…** action. Make maintenance discoverable from Start as well. Confirm the Windows entry points in Settings and Control Panel on Windows 10 and 11 before relying on them.
+
+Show the installation scope, location, and version before asking the user to choose. Opening or canceling the chooser leaves the running application and installation untouched. Request shutdown and elevation only after the user chooses an action that needs them. Keep the direct noninteractive uninstall command for scripts and deployment tools.
+
+Reinstall the exact installed build from a verified package through Setup's profile-preserving repair transaction. Reuse the same receipt and rollback checks as the post-update review. If the Updater is unavailable, the Launcher-owned maintenance entry can guide the user to the matching Setup package or proceed with an already verified local package.
+
 ## Proposed updater distribution and self-update
 
 Full application setup should carry a small, signed Windows PowerShell bootstrap. Setup offers to provision the updater once per installation scope, reusing a compatible existing helper and preserving newer versions. An installed application’s **Check now** can offer the same bootstrap when its helper is missing. The script downloads the signed standalone updater setup from a fixed publisher HTTPS URL and verifies the expected signer before launch. After setup succeeds, rediscover the helper in the requested scope and continue an explicit check as the initiating user.
