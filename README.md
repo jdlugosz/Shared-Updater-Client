@@ -28,9 +28,17 @@ The tests run offline using an Atom feed emitted by the server for its example c
 
 The list groups the application, Updater Client, and related downloads. The Status column identifies installed and older versions, recommended updates, and related files downloaded before. Related downloads can be saved again. After a verified save the client records the artifact ID, SHA-256, and save details in the current user's `%LOCALAPPDATA%\Długosz\Updater\Downloads.jsonl`.
 
-Select the small **ⓘ** at the top right to show the running Updater Client version and its published packages. Select the version text to hide that section again. The prerelease Updater follows its own `development` track. A newer compatible scoped Setup is recommended and offers **Install…**. The Updater verifies Setup, closes so it can be replaced, and reopens the manual check when Setup finishes. You can also download Setup, close the Updater, and run it yourself.
+Select the small **ⓘ** at the top right to show the running Updater Client version and its published packages. Select the version text to hide that section again. If a newer eligible build is offered while the section is hidden, **Updater Client update available** opens it and selects that build. The prerelease Updater follows its own `development` track. A newer compatible scoped Setup is recommended and offers **Install…**. The Updater verifies Setup, closes so it can be replaced, and reopens the manual check when Setup finishes. You can also download Setup, close the Updater, and run it yourself.
 
 A due automatic check installs an eligible Updater upgrade first, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. Windows may request elevation for an all-users installation.
+
+## Inspect a Launcher update receipt
+
+```powershell
+& .\src\Updater\bin\Release\net10.0-windows\Updater.exe launcher --recovery
+```
+
+This offline view shows the previous and current builds recorded by Launcher Setup and checks whether the active executable matches the recorded digest. It works independently of Launcher. Add `--scope user` or `--scope machine` to inspect a single installation. Rollback and pending-review actions are described in the recovery design.
 
 ## Try a feed connection failure
 

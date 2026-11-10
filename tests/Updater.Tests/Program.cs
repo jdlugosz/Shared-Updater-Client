@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.Win32;
 using SharedUpdater;
@@ -20,6 +21,9 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
     ("Durable tracks are remembered and ephemeral tracks are only shown while offered", () => RunSync(CollectTracks)),
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
+    ("Recovery is an independent, optionally scoped Launcher command", () => RunSync(CheckRecoveryArguments)),
+    ("Launcher recovery checks the registration scope, directory, and owner", () => RunSync(CheckRecoveryRegistration)),
+    ("Launcher recovery validates the installer receipt and active executable", () => RunSync(CheckRecoveryReceipt)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
@@ -355,9 +359,183 @@ static void CheckArguments()
         ["Launcher", "--check", "--anchor", "123", "456", "--anchor", "1", "2"],
         [UpdaterSelfInstall.ResumeArgument, "Launcher", "--check"],
         [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--check"],
+        ["Launcher", "--scope"],
     })
     {
         Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _), "Invalid invocation arguments.");
+    }
+}
+
+static void CheckRecoveryArguments()
+{
+    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--recovery"],
+        out var suite, out var manual, out var scope, out var anchor, out var resuming, out var recovery) &&
+        suite == "launcher" && recovery && !manual && !resuming && scope is null && anchor is null,
+        "An unscoped recovery command leaves both installation scopes available.");
+    Require(SharedUpdater.Program.TryReadArguments(["launcher", "--scope", "machine", "--recovery"],
+        out _, out manual, out scope, out anchor, out resuming, out recovery) &&
+        recovery && !manual && !resuming && scope == InstallScope.Machine && anchor is null,
+        "An explicit recovery scope selects the machine installation.");
+    Require(!SharedUpdater.Program.TryReadArguments(["Launcher", "--recovery"], out _, out _, out _, out _, out _),
+        "Callers using the original argument overload cannot mistake recovery for a normal check.");
+
+    foreach (var args in new string[][]
+    {
+        ["windowrecall", "--recovery"],
+        ["Launcher", "--recovery", "--recovery"],
+        ["Launcher", "--recovery", "--scope"],
+        ["Launcher", "--recovery", "--check"],
+        ["Launcher", "--check", "--recovery"],
+        ["Launcher", "--recovery", "--anchor", "123", "456"],
+        [UpdaterSelfInstall.ResumeArgument, "Launcher", "--recovery"],
+        [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--recovery"]
+    })
+        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _, out _),
+            "Recovery must be a separate Launcher invocation.");
+}
+
+static void CheckRecoveryRegistration()
+{
+    const string sid = "S-1-5-21-1-2-3-1001";
+    const string version = "1.1.0.25";
+    string directory = Path.Combine(Path.GetTempPath(), "Launcher");
+    string testKey = $@"Software\SharedUpdater.Tests.{Guid.NewGuid():N}";
+    using var registry = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+    try
+    {
+        using var registration = registry.CreateSubKey(testKey, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+        registration.SetValue("LauncherRegistrationSchema", 1, RegistryValueKind.DWord);
+        registration.SetValue("DisplayName", "Długosz Launcher");
+        registration.SetValue("DisplayVersion", version);
+        registration.SetValue("InstallLocation", directory + Path.DirectorySeparatorChar);
+        registration.SetValue("LauncherInstallScope", "CurrentUser");
+        registration.SetValue("LauncherUserSid", sid);
+        registration.SetValue("LauncherRegistrationIdentity", $"CurrentUser|{sid}|{directory}");
+        Require(LauncherUpdateReceiptReader.ReadRegistration(registration, InstallScope.User, sid) ==
+            new LauncherRegisteredTarget(InstallScope.User, directory, sid, version),
+            "A registered personal installation is normalized and accepted for its owner.");
+        Require(LauncherUpdateReceiptReader.ReadRegistration(registration, InstallScope.User, "S-1-5-21-1-2-3-1002") is null &&
+            LauncherUpdateReceiptReader.ReadRegistration(registration, InstallScope.Machine, sid) is null,
+            "An account or hive mismatch rejects the registration.");
+
+        registration.SetValue("LauncherInstallScope", "AllUsers");
+        registration.DeleteValue("LauncherUserSid");
+        registration.SetValue("LauncherRegistrationIdentity", $"AllUsers||{directory}");
+        Require(LauncherUpdateReceiptReader.ReadRegistration(registration, InstallScope.Machine, "") ==
+            new LauncherRegisteredTarget(InstallScope.Machine, directory, "", version),
+            "A registered all-users installation has no user owner.");
+        registration.SetValue("LauncherRegistrationIdentity", $"AllUsers||{directory}.old");
+        Require(LauncherUpdateReceiptReader.ReadRegistration(registration, InstallScope.Machine, "") is null,
+            "The directory must agree with the installation identity.");
+        registration.SetValue("InstallLocation", @"\\example.invalid\Launcher");
+        registration.SetValue("LauncherRegistrationIdentity", @"AllUsers||\\example.invalid\Launcher");
+        Require(LauncherUpdateReceiptReader.ReadRegistration(registration, InstallScope.Machine, "") is null,
+            "A network path is outside the offline recovery reader.");
+    }
+    finally
+    {
+        registry.DeleteSubKeyTree(testKey, throwOnMissingSubKey: false);
+    }
+}
+
+static void CheckRecoveryReceipt()
+{
+    var folder = Directory.CreateTempSubdirectory("Dlugosz-Updater-Recovery-");
+    try
+    {
+        string manifest = Path.Combine(folder.FullName, "Launcher.install-manifest.json");
+        string active = Path.Combine(folder.FullName, "Launcher.exe");
+        byte[] currentBytes = [1, 2, 3, 4];
+        byte[] previousBytes = [4, 3, 2, 1];
+        string currentHash = Convert.ToHexString(SHA256.HashData(currentBytes));
+        string previousHash = Convert.ToHexString(SHA256.HashData(previousBytes));
+        const string transaction = "0987456812344b2d8811abfdc125478f";
+        const string currentVersion = "1.1.0.25";
+        const string previousVersion = "1.1.0.24";
+        var target = new LauncherRegisteredTarget(InstallScope.Machine, folder.FullName, "", currentVersion);
+        string valid = JsonSerializer.Serialize(new
+        {
+            SchemaVersion = 1,
+            Files = new[]
+            {
+                new { RelativePath = $"Launcher-R{currentVersion}.exe", Sha256 = currentHash },
+                new { RelativePath = "Launcher.exe", Sha256 = currentHash },
+                new { RelativePath = @"docs\Launcher.html", Sha256 = currentHash }
+            },
+            ActiveVersionedExecutable = $"Launcher-R{currentVersion}.exe",
+            AliasKind = "HardLink",
+            InstallScope = "AllUsers",
+            InstallUserSid = "",
+            LastUpdate = new
+            {
+                SchemaVersion = 1,
+                TransactionId = transaction,
+                CommittedUtc = "2026-11-09T05:01:02.1234567Z",
+                Previous = new { Version = previousVersion, Sha256 = previousHash },
+                Current = new { Version = currentVersion, Sha256 = currentHash }
+            }
+        });
+
+        Require(LauncherUpdateReceiptReader.Read(target) is null, "A missing manifest is an unavailable receipt.");
+        File.WriteAllText(manifest, valid);
+        File.WriteAllBytes(active, currentBytes);
+        var receipt = LauncherUpdateReceiptReader.Read(target);
+        Require(receipt is { ActiveState: LauncherActiveState.MatchesReceipt } &&
+            receipt.TransactionId == Guid.ParseExact(transaction, "N") &&
+            receipt.Previous == new LauncherReceiptBuild(previousVersion, previousHash) &&
+            receipt.Current == new LauncherReceiptBuild(currentVersion, currentHash),
+            "The receipt identifies both builds and agrees with the active executable.");
+        Require(LauncherUpdateReceiptReader.Read(target with { DisplayVersion = "1.1.0.26" }) is null &&
+            LauncherUpdateReceiptReader.Read(target with { Scope = InstallScope.User, UserSid = "S-1-5-21-1-2-3-1001" }) is null,
+            "The receipt must belong to the registered scope and version.");
+
+        File.Delete(active);
+        Require(LauncherUpdateReceiptReader.Read(target)?.ActiveState == LauncherActiveState.Missing,
+            "The recovery information is available with no executable.");
+        File.WriteAllBytes(active, previousBytes);
+        Require(LauncherUpdateReceiptReader.Read(target)?.ActiveState == LauncherActiveState.Mismatch,
+            "The recovery information identifies unexpected executable bytes.");
+        using (File.Open(active, FileMode.Open, FileAccess.Read, FileShare.None))
+            Require(LauncherUpdateReceiptReader.Read(target)?.ActiveState == LauncherActiveState.Unreadable,
+                "An exclusively opened executable cannot be verified.");
+        using (File.Open(manifest, FileMode.Open, FileAccess.Read, FileShare.None))
+            Require(LauncherUpdateReceiptReader.Read(target) is null, "An unreadable manifest is an unavailable receipt.");
+
+        foreach (var invalid in new[]
+        {
+            valid.Replace("\"LastUpdate\"", "\"OldUpdate\"", StringComparison.Ordinal),
+            valid.Replace("\"SchemaVersion\":1", "\"SchemaVersion\":2", StringComparison.Ordinal),
+            valid.Replace("\"InstallScope\":\"AllUsers\"", "\"InstallScope\":\"AllUsers\",\"installscope\":\"CurrentUser\"",
+                StringComparison.Ordinal),
+            valid.Replace(previousHash, currentHash, StringComparison.Ordinal),
+            valid.Replace(transaction, new string('0', 32), StringComparison.Ordinal),
+            valid.Replace("\"TransactionId\"", "\"ExecutablePath\":\"other.exe\",\"TransactionId\"", StringComparison.Ordinal),
+            valid.Replace("05:01:02.1234567Z", "05:01:02.1234567+02:00", StringComparison.Ordinal),
+            valid.Replace($"\"ActiveVersionedExecutable\":\"Launcher-R{currentVersion}.exe\"",
+                "\"ActiveVersionedExecutable\":\"../outside.exe\"", StringComparison.Ordinal),
+            valid.Replace("\"RelativePath\":\"Launcher.exe\"", "\"RelativePath\":\"Other.exe\"", StringComparison.Ordinal),
+            valid[..^2],
+            new string(' ', 1024 * 1024) + valid
+        })
+        {
+            File.WriteAllText(manifest, invalid);
+            Require(LauncherUpdateReceiptReader.Read(target) is null, "Old, oversized, or inconsistent receipts are unavailable.");
+        }
+
+        const string sid = "S-1-5-21-1-2-3-1001";
+        string personal = valid.Replace("\"InstallScope\":\"AllUsers\"", "\"InstallScope\":\"CurrentUser\"", StringComparison.Ordinal)
+            .Replace("\"InstallUserSid\":\"\"", $"\"InstallUserSid\":\"{sid}\"", StringComparison.Ordinal)
+            .Replace("\"AliasKind\":\"HardLink\"", "\"AliasKind\":\"Copy\"", StringComparison.Ordinal);
+        File.WriteAllText(manifest, personal);
+        File.WriteAllBytes(active, currentBytes);
+        var userTarget = target with { Scope = InstallScope.User, UserSid = sid };
+        Require(LauncherUpdateReceiptReader.Read(userTarget)?.ActiveState == LauncherActiveState.MatchesReceipt &&
+            LauncherUpdateReceiptReader.Read(userTarget with { UserSid = "S-1-5-21-1-2-3-1002" }) is null,
+            "A personal installation with a copied executable is verified only for its registered owner.");
+    }
+    finally
+    {
+        folder.Delete(recursive: true);
     }
 }
 

@@ -17,15 +17,19 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        if (!TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor, out var resuming))
+        if (!TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor, out var resuming,
+                out var recovery))
         {
             if (!resuming)
-                MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]",
+                MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]\n" +
+                    "       Updater.exe launcher --recovery [--scope user|machine]",
                     "Shared Updater");
             return 2;
         }
         if (!resuming && UpdaterSelfInstall.IsInstallationUpdating())
             return 0;
+        if (recovery)
+            return LauncherRecovery.Show(scope);
 
         try
         {
@@ -162,11 +166,16 @@ internal static class Program
     }
 
     internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
-        out BrowserAnchor? anchor, out bool resuming)
+        out BrowserAnchor? anchor, out bool resuming) =>
+        TryReadArguments(args, out suite, out manual, out scope, out anchor, out resuming, out var recovery) && !recovery;
+
+    internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
+        out BrowserAnchor? anchor, out bool resuming, out bool recovery)
     {
         string? mode = args.FirstOrDefault();
         resuming = mode is UpdaterSelfInstall.ResumeArgument or UpdaterSelfInstall.ResumeManualArgument;
         manual = mode == UpdaterSelfInstall.ResumeManualArgument;
+        recovery = false;
         if (resuming)
             args = args[1..];
         suite = args.Length == 0 ? "" : args[0].ToLowerInvariant();
@@ -178,13 +187,17 @@ internal static class Program
 
         for (var index = 1; index < args.Length; index++)
         {
-            if (args[index] == "--check" && !manual && !resuming)
+            if (args[index] == "--check" && !manual && !resuming && !recovery)
             {
                 manual = true;
             }
-            else if (args[index] == "--scope" && scope is null && ++index < args.Length)
+            else if (args[index] == "--recovery" && !manual && !resuming && !recovery)
             {
-                scope = args[index] switch
+                recovery = true;
+            }
+            else if (args[index] == "--scope" && scope is null && index + 1 < args.Length)
+            {
+                scope = args[++index] switch
                 {
                     "user" => InstallScope.User,
                     "machine" => InstallScope.Machine,
@@ -209,7 +222,7 @@ internal static class Program
             }
         }
 
-        return anchor is null || manual;
+        return recovery ? suite == "launcher" && anchor is null : anchor is null || manual;
     }
 
     private static void ShowError(string message) =>

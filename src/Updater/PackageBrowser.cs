@@ -201,26 +201,33 @@ internal sealed class PackageBrowser : Form
             Anchor = AnchorStyles.Top | AnchorStyles.Right, UseMnemonic = false
         };
         version.FlatAppearance.BorderSize = 0;
+        var updateNotice = new LinkLabel
+        {
+            Text = "Updater Client update available", AutoSize = true, Anchor = AnchorStyles.Left
+        };
 
         var header = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
+            ColumnCount = 3, RowCount = 1, Margin = Padding.Empty
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         header.Controls.Add(preferences, 0, 0);
-        header.Controls.Add(version, 1, 0);
+        header.Controls.Add(updateNotice, 1, 0);
+        header.Controls.Add(version, 2, 0);
 
         void FitHeader()
         {
             if (header.IsDisposed)
                 return;
-            var button = version.GetPreferredSize(Size.Empty);
-            int available = Math.Max(1, header.ClientSize.Width - button.Width - version.Margin.Horizontal);
+            var button = version.GetPreferredSize(Size.Empty) + version.Margin.Size;
+            var notice = updateNotice.Visible ? updateNotice.GetPreferredSize(Size.Empty) + updateNotice.Margin.Size : Size.Empty;
+            int available = Math.Max(1, header.ClientSize.Width - button.Width - notice.Width);
             var left = preferences.GetPreferredSize(new Size(available, 0));
-            int height = Math.Max(left.Height, button.Height + version.Margin.Vertical);
+            int height = Math.Max(left.Height, Math.Max(button.Height, notice.Height));
             if (headerRow.Height != height)
                 headerRow.Height = height;
         }
@@ -235,6 +242,7 @@ internal sealed class PackageBrowser : Form
         void UpdateVersionButton()
         {
             const string hide = "Hide Updater Client version and packages";
+            updateNotice.Visible = !showUpdaterArtifacts && updaterUpgrade is not null;
             cadenceCaption.Visible = !showUpdaterArtifacts;
             version.Text = showUpdaterArtifacts ? $"Updater Client version {runningUpdaterVersion ?? "unavailable"}" : VersionIcon;
             version.AccessibleName = showUpdaterArtifacts ? version.Text : reveal;
@@ -242,19 +250,24 @@ internal sealed class PackageBrowser : Form
             toolTip.SetToolTip(version, showUpdaterArtifacts ? hide : reveal);
         }
 
+        void ShowUpdaterPackages(bool show, Artifact? preferred = null)
+        {
+            showUpdaterArtifacts = show;
+            UpdateVersionButton();
+            QueueHeaderFit();
+            if (RefreshPackages(preferred) is { } selected)
+                SelectPackage(selected);
+            if (preferred is not null)
+                packages.Focus();
+            UpdateButtons();
+        }
+
         UpdateVersionButton();
         header.HandleCreated += (_, _) => QueueHeaderFit();
         header.SizeChanged += (_, _) => QueueHeaderFit();
         preferences.PaddingChanged += (_, _) => QueueHeaderFit();
-        version.Click += (_, _) =>
-        {
-            showUpdaterArtifacts = !showUpdaterArtifacts;
-            UpdateVersionButton();
-            QueueHeaderFit();
-            if (RefreshPackages() is { } selected)
-                SelectPackage(selected);
-            UpdateButtons();
-        };
+        version.Click += (_, _) => ShowUpdaterPackages(!showUpdaterArtifacts);
+        updateNotice.LinkClicked += (_, _) => ShowUpdaterPackages(true, updaterUpgrade);
         return header;
     }
 
@@ -323,9 +336,9 @@ internal sealed class PackageBrowser : Form
             title.Width = Math.Max(packages.DeviceDpi, available);
     }
 
-    private ListViewItem? RefreshPackages()
+    private ListViewItem? RefreshPackages(Artifact? preferred = null)
     {
-        var selection = SelectedArtifact;
+        var selection = preferred ?? SelectedArtifact;
         SetHoveredRow(null);
         string platform = UpdatePolicy.NativePlatform;
         string primary = registration?.Package ?? feed.Suite;

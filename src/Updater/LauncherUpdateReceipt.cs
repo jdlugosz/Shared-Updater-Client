@@ -1,0 +1,242 @@
+using System.ComponentModel;
+using System.Globalization;
+using System.Security;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text.Json;
+using Microsoft.Win32;
+
+namespace SharedUpdater;
+
+internal enum LauncherActiveState { MatchesReceipt, Missing, Mismatch, Unreadable }
+
+internal sealed record LauncherRegisteredTarget(InstallScope Scope, string Directory, string UserSid, string DisplayVersion);
+
+internal sealed record LauncherReceiptBuild(string Version, string Sha256);
+
+internal sealed record LauncherUpdateReceipt(
+    Guid TransactionId, DateTimeOffset CommittedUtc, LauncherReceiptBuild Previous, LauncherReceiptBuild Current,
+    LauncherRegisteredTarget Target, LauncherActiveState ActiveState);
+
+// The installer receipt records a local transition. The reader compares it
+// with the registered installation and the active Launcher.exe bytes.
+internal static class LauncherUpdateReceiptReader
+{
+    private const string RegistrationKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Dlugosz.Launcher";
+    private const string ManifestName = "Launcher.install-manifest.json";
+    private const string ActiveName = "Launcher.exe";
+    private const int MaximumManifestBytes = 1024 * 1024;
+    private const int MaximumExecutableBytes = 256 * 1024 * 1024;
+
+    internal static LauncherUpdateReceipt? Read(InstallScope scope)
+    {
+        try
+        {
+            var hive = scope == InstallScope.User ? RegistryHive.CurrentUser : RegistryHive.LocalMachine;
+            using var root = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+            using var registration = root.OpenSubKey(RegistrationKey);
+            if (registration is null)
+                return null;
+            using var identity = scope == InstallScope.User ? WindowsIdentity.GetCurrent() : null;
+            var target = ReadRegistration(registration, scope, identity?.User?.Value ?? "");
+            return target is null ? null : Read(target);
+        }
+        catch (Exception error) when (IsReadFailure(error))
+        {
+            return null;
+        }
+    }
+
+    internal static LauncherRegisteredTarget? ReadRegistration(RegistryKey registration, InstallScope scope, string userSid)
+    {
+        string scopeName = ScopeName(scope);
+        string sid = scope == InstallScope.User ? userSid : "";
+        if (registration.GetValue("LauncherRegistrationSchema") is not 1 ||
+            ReadString(registration, "DisplayName") != "Długosz Launcher" ||
+            ReadString(registration, "LauncherInstallScope") != scopeName ||
+            (scope == InstallScope.User && (sid.Length == 0 || ReadString(registration, "LauncherUserSid") != sid)) ||
+            !TryNormalizeDirectory(ReadString(registration, "InstallLocation"), out var directory) ||
+            !string.Equals(ReadString(registration, "LauncherRegistrationIdentity"), $"{scopeName}|{sid}|{directory}",
+                StringComparison.OrdinalIgnoreCase) ||
+            ReadString(registration, "DisplayVersion") is not string version || !TryReadVersion(version, out _))
+            return null;
+        return new LauncherRegisteredTarget(scope, directory, sid, version);
+    }
+
+    internal static LauncherUpdateReceipt? Read(LauncherRegisteredTarget target)
+    {
+        if ((target.Scope == InstallScope.User) != (target.UserSid.Length != 0) ||
+            !TryNormalizeDirectory(target.Directory, out var directory) ||
+            !TryReadVersion(target.DisplayVersion, out var registeredVersion))
+            return null;
+
+        try
+        {
+            if (!IsRegularDirectoryChain(directory))
+                return null;
+            string path = Path.Combine(directory, ManifestName);
+            if (!IsRegularFile(path))
+                return null;
+            using var manifest = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            long length = manifest.Length;
+            if (length is <= 0 or > MaximumManifestBytes)
+                return null;
+            var bytes = new byte[(int)length];
+            manifest.ReadExactly(bytes);
+            if (manifest.ReadByte() != -1)
+                return null;
+            using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
+            var root = doc.RootElement;
+            if (!UniqueProperties(root) || !IsSchemaOne(root) ||
+                GetString(root, "InstallScope") != ScopeName(target.Scope) ||
+                GetString(root, "InstallUserSid") != target.UserSid ||
+                GetString(root, "AliasKind") is not ("HardLink" or "Copy") ||
+                !root.TryGetProperty("LastUpdate", out var update) || !UniqueProperties(update, count: 5) ||
+                !IsSchemaOne(update) ||
+                GetString(update, "TransactionId") is not string transactionText ||
+                !Guid.TryParseExact(transactionText, "N", out var transaction) || transaction == Guid.Empty ||
+                transactionText != transaction.ToString("N") ||
+                !DateTimeOffset.TryParseExact(GetString(update, "CommittedUtc"), "O", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var committedUtc) || committedUtc.Offset != TimeSpan.Zero ||
+                !ReadBuild(update, "Previous", out var previous, out var previousVersion) ||
+                !ReadBuild(update, "Current", out var current, out var currentVersion) ||
+                previous.Sha256 == current.Sha256 || previousVersion == currentVersion ||
+                currentVersion != registeredVersion || !ManifestAgrees(root, current))
+                return null;
+
+            return new LauncherUpdateReceipt(transaction, committedUtc, previous, current, target with { Directory = directory },
+                InspectActive(Path.Combine(directory, ActiveName), current.Sha256));
+        }
+        catch (Exception error) when (IsReadFailure(error) || error is JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string ScopeName(InstallScope scope) => scope == InstallScope.User ? "CurrentUser" : "AllUsers";
+
+    private static bool ManifestAgrees(JsonElement manifest, LauncherReceiptBuild current)
+    {
+        string versioned = $"Launcher-R{current.Version}.exe";
+        if (GetString(manifest, "ActiveVersionedExecutable") != versioned ||
+            !manifest.TryGetProperty("Files", out var files) || files.ValueKind != JsonValueKind.Array)
+            return false;
+        var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files.EnumerateArray())
+        {
+            if (!UniqueProperties(file, count: 2) || GetString(file, "RelativePath") is not { Length: > 0 } name ||
+                GetString(file, "Sha256") is not string hash || !IsSha256(hash) || !hashes.TryAdd(name, hash))
+                return false;
+        }
+        return hashes.GetValueOrDefault(ActiveName) == current.Sha256 &&
+            hashes.GetValueOrDefault(versioned) == current.Sha256;
+    }
+
+    private static LauncherActiveState InspectActive(string path, string expectedHash)
+    {
+        try
+        {
+            if (!IsRegularFile(path))
+                return LauncherActiveState.Mismatch;
+            // A read handle without write sharing keeps the file length fixed while hashing.
+            using var active = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (active.Length > MaximumExecutableBytes)
+                return LauncherActiveState.Unreadable;
+            return Convert.ToHexString(SHA256.HashData(active)) == expectedHash
+                ? LauncherActiveState.MatchesReceipt : LauncherActiveState.Mismatch;
+        }
+        catch (FileNotFoundException) { return LauncherActiveState.Missing; }
+        catch (DirectoryNotFoundException) { return LauncherActiveState.Missing; }
+        catch (Exception error) when (IsReadFailure(error)) { return LauncherActiveState.Unreadable; }
+    }
+
+    private static bool ReadBuild(JsonElement update, string name, out LauncherReceiptBuild build, out Version version)
+    {
+        build = null!;
+        version = null!;
+        if (!update.TryGetProperty(name, out var data) || !UniqueProperties(data, count: 2) ||
+            GetString(data, "Version") is not string label || !TryReadVersion(label, out version) ||
+            GetString(data, "Sha256") is not string hash || !IsSha256(hash))
+            return false;
+        build = new LauncherReceiptBuild(label, hash);
+        return true;
+    }
+
+    private static bool IsSha256(string hash) =>
+        hash.Length == 64 && hash.All(c => char.IsAsciiDigit(c) || c is >= 'A' and <= 'F');
+
+    private static bool UniqueProperties(JsonElement value, int? count = null)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return false;
+        var properties = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in value.EnumerateObject())
+            if (!properties.Add(property.Name))
+                return false;
+        return count is null || properties.Count == count;
+    }
+
+    private static bool IsSchemaOne(JsonElement value) =>
+        value.TryGetProperty("SchemaVersion", out var schema) &&
+        schema.ValueKind == JsonValueKind.Number && schema.TryGetInt32(out int version) && version == 1;
+
+    private static string? GetString(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
+            ? property.GetString() : null;
+
+    private static string? ReadString(RegistryKey key, string name) =>
+        key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string value &&
+        key.GetValueKind(name) == RegistryValueKind.String ? value : null;
+
+    private static bool TryReadVersion(string text, out Version normalized)
+    {
+        normalized = null!;
+        if (text.Length > 23 || !Version.TryParse(text, out var version) || text != version.ToString() ||
+            version.Major > ushort.MaxValue || version.Minor > ushort.MaxValue ||
+            version.Build > ushort.MaxValue || version.Revision > ushort.MaxValue)
+            return false;
+        normalized = new Version(version.Major, version.Minor, Math.Max(version.Build, 0), Math.Max(version.Revision, 0));
+        return true;
+    }
+
+    private static bool TryNormalizeDirectory(string? text, out string directory)
+    {
+        directory = "";
+        if (string.IsNullOrWhiteSpace(text) || !Path.IsPathFullyQualified(text) ||
+            text.IndexOfAny(['"', '\0', '\r', '\n']) >= 0)
+            return false;
+        try
+        {
+            directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(text));
+            if (directory.Length <= 3 || !char.IsAsciiLetter(directory[0]) || directory[1] != ':' ||
+                directory[2] != '\\' || directory.AsSpan(2).Contains(':'))
+                return false;
+            return new DriveInfo(directory[..3]).DriveType is not (DriveType.Network or DriveType.Unknown or DriveType.NoRootDirectory);
+        }
+        catch (Exception error) when (IsReadFailure(error)) { return false; }
+    }
+
+    private static bool IsRegularDirectoryChain(string directory)
+    {
+        string current = directory[..3];
+        if (!IsRegularDirectory(current))
+            return false;
+        foreach (string component in directory[3..].Split('\\'))
+        {
+            current = Path.Combine(current, component);
+            if (!IsRegularDirectory(current))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsRegularDirectory(string path) =>
+        (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+
+    private static bool IsRegularFile(string path) =>
+        (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+
+    private static bool IsReadFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or
+            NotSupportedException or Win32Exception;
+}
