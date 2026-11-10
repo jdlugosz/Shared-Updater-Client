@@ -144,7 +144,8 @@ internal static class UpdatePolicy
             var onTrack = onPackage.Where(artifact => artifact.Tracks.Contains(label, StringComparer.Ordinal));
             var artifact = onTrack.FirstOrDefault(artifact => artifact.Platform == platform) ??
                 onTrack.FirstOrDefault(artifact => artifact.Platform == "any");
-            if (artifact is null || artifact.Build == installed.Build || artifact.Requirements.Count != 0 ||
+            if (artifact is null || artifact.Build == installed.Build ||
+                (artifact.Requirements.Count != 0 && !ProductInstaller.Supports(feed.Suite, artifact)) ||
                 !TryReadNumericVersion(artifact.Version, out availableVersion) || availableVersion <= installedVersion)
                 return null;
 

@@ -7,7 +7,7 @@ namespace SharedUpdater;
 
 internal static class Program
 {
-    internal enum UpdatePresentation { None, PackageList, LauncherSetup }
+    internal enum UpdatePresentation { None, PackageList, ProductSetup }
     internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false,
         LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false, bool ReviewKept = false);
 
@@ -199,11 +199,12 @@ internal static class Program
             UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track, skips?.Builds);
         bool pendingReview = !manual && upgrade is not null && suite == "launcher" &&
             scope is { } selectedScope && LauncherRecovery.HasPendingReview(selectedScope);
-        bool canOpenSetup = !manual && upgrade is not null && !pendingReview && LauncherInstaller.CanInstall(suite, upgrade) &&
-            WindowsSettings.CanOpenLauncherSetupAutomatically(scope);
+        bool canOpenSetup = !manual && upgrade is not null && !pendingReview &&
+            ProductInstaller.CanInstall(suite, upgrade, scope) &&
+            (ProductInstaller.RequiresScope(upgrade) || WindowsSettings.CanOpenLauncherSetupAutomatically(scope));
         var presentation = ChooseUpdatePresentation(manual, upgrade, canOpenSetup, pendingReview);
-        if (presentation == UpdatePresentation.LauncherSetup)
-            return OpenLauncherSetup(transport, upgrade!);
+        if (presentation == UpdatePresentation.ProductSetup)
+            return OpenProductSetup(transport, upgrade!, scope);
         if (presentation == UpdatePresentation.PackageList)
         {
             var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
@@ -220,17 +221,17 @@ internal static class Program
             return UpdatePresentation.PackageList;
         if (upgrade is null || pendingReview)
             return UpdatePresentation.None;
-        return canOpenSetup ? UpdatePresentation.LauncherSetup : UpdatePresentation.PackageList;
+        return canOpenSetup ? UpdatePresentation.ProductSetup : UpdatePresentation.PackageList;
     }
 
-    private static CheckResult OpenLauncherSetup(UpdateTransport transport, Artifact upgrade)
+    private static CheckResult OpenProductSetup(UpdateTransport transport, Artifact upgrade, InstallScope? scope)
     {
         try
         {
-            using var setup = LauncherInstaller.PrepareAsync(transport, upgrade, CancellationToken.None)
+            using var setup = ProductInstaller.PrepareAsync(transport, upgrade, CancellationToken.None)
                 .GetAwaiter().GetResult();
             // Start the interactive installer on the Updater's STA thread.
-            var attempt = setup.RunAsync(IntPtr.Zero).GetAwaiter().GetResult();
+            var attempt = setup.RunAsync(IntPtr.Zero, scope).GetAwaiter().GetResult();
             return new(0, SetupReview: LauncherRecovery.FindCommittedSetup(attempt), AutomaticSetup: true);
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223)
@@ -248,8 +249,8 @@ internal static class Program
                 Win32Exception => "Windows couldn’t start Setup.",
                 _ => "Couldn’t prepare Setup in the temporary folder."
             };
-            ShowError($"Could not open Launcher Setup automatically.\n\n{detail}\n\n" +
-                "Open Launcher’s About window and choose Check now to try again.");
+            ShowError($"Could not open Setup automatically.\n\n{detail}\n\n" +
+                "Open the application’s About window and choose Check now to try again.");
             return new(1);
         }
     }

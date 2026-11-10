@@ -25,12 +25,12 @@ internal static class LauncherRecovery
 
     internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).IsPending;
 
-    internal static LauncherUpdateReceipt? FindCommittedSetup(LauncherInstaller.SetupAttempt? attempt) => attempt is null
+    internal static LauncherUpdateReceipt? FindCommittedSetup(ProductInstaller.SetupAttempt? attempt) => attempt is null
         ? null
         : FindCommittedSetup(attempt, LauncherUpdateReceiptReader.Read(InstallScope.User),
             LauncherUpdateReceiptReader.Read(InstallScope.Machine));
 
-    internal static LauncherUpdateReceipt? FindCommittedSetup(LauncherInstaller.SetupAttempt attempt,
+    internal static LauncherUpdateReceipt? FindCommittedSetup(ProductInstaller.SetupAttempt attempt,
         LauncherUpdateReceipt? personal, LauncherUpdateReceipt? machine)
     {
         if (attempt.TransactionId == Guid.Empty || !UpdatePolicy.TryReadNumericVersion(attempt.Version, out var version))

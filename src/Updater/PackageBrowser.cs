@@ -567,7 +567,7 @@ internal sealed class PackageBrowser : Form
     }
 
     private bool CanInstall(Artifact artifact) =>
-        LauncherInstaller.CanInstall(feed.Suite, artifact) || UpdaterSelfInstall.CanStart(artifact);
+        ProductInstaller.CanInstall(feed.Suite, artifact, applicationScope) || UpdaterSelfInstall.CanStart(artifact);
 
     private bool CanSkipBuild(Artifact artifact) => skips is { Status: LauncherSkipReadStatus.Ready, Target: not null } &&
         artifact is { Package: "launcher", Kind: "installer" } &&
@@ -721,17 +721,17 @@ internal sealed class PackageBrowser : Form
 
     private async Task InstallPackageAsync(Artifact artifact, CancellationToken cancellationToken)
     {
-        using var setup = await LauncherInstaller.PrepareAsync(transport, artifact, cancellationToken,
+        using var setup = await ProductInstaller.PrepareAsync(transport, artifact, cancellationToken,
             () => status.Text = "Verifying the publisher and extracting Setup…");
         cancellationToken.ThrowIfCancellationRequested();
         setupRunning = true;
         UpdateButtons();
-        status.Text = "Follow Launcher Setup to install the update.";
-        var attempt = await setup.RunAsync(Handle);
+        status.Text = $"Follow {feed.Title} Setup to install the update.";
+        var attempt = await setup.RunAsync(Handle, applicationScope);
         setupReview = await Task.Run(() => LauncherRecovery.FindCommittedSetup(attempt));
         if (setupReview is not null)
             closeAfterTransfer = true;
-        status.Text = "Launcher Setup closed.";
+        status.Text = $"{feed.Title} Setup closed.";
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

@@ -5,8 +5,9 @@ using System.Text;
 
 namespace SharedUpdater;
 
-internal static class LauncherInstaller
+internal static class ProductInstaller
 {
+    internal const string ScopedSetupCapability = "scoped-product-setup";
     private const string EntryPoint = "Install.cmd";
     private const string TransactionMarker = ".launcher-updater-transaction";
     private const int MaximumArchiveBytes = 64 * 1024 * 1024;
@@ -16,15 +17,24 @@ internal static class LauncherInstaller
 
     internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256);
 
+    internal static bool RequiresScope(Artifact artifact) =>
+        artifact.Requirements.Count == 1 && artifact.Requirements[0] == ScopedSetupCapability;
+
+    private static bool UsesLegacyLauncherLayout(Artifact artifact) =>
+        artifact.Package == "launcher" && artifact.Requirements.Count == 0;
+
     internal static bool Supports(string suite, Artifact artifact) =>
-        suite == "launcher" && artifact.Package == "launcher" && artifact.Kind == "installer" &&
+        Protocol.IsIdentifier(suite, suite: true) && suite != UpdatePolicy.UpdaterPackage &&
+        artifact.Package == suite && artifact.Kind == "installer" &&
         artifact.Platform == "windows-x64" && UpdatePolicy.NativePlatform == "windows-x64" &&
-        artifact.Requirements.Count == 0 && artifact.Size is > 0 and <= MaximumArchiveBytes &&
+        (UsesLegacyLauncherLayout(artifact) || RequiresScope(artifact)) &&
+        artifact.Size is > 0 and <= MaximumArchiveBytes &&
+        Protocol.IsHttpsUri(artifact.DownloadUri) &&
         artifact.DownloadUri.AbsolutePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
         SafeVersion(artifact.Version);
 
-    internal static bool CanInstall(string suite, Artifact artifact) =>
-        LauncherArchiveSignature.Available && Supports(suite, artifact);
+    internal static bool CanInstall(string suite, Artifact artifact, InstallScope? scope) =>
+        LauncherArchiveSignature.Available && Supports(suite, artifact) && (!RequiresScope(artifact) || scope is not null);
 
     internal static async Task<PreparedSetup> PrepareAsync(UpdateTransport transport, Artifact artifact,
         CancellationToken cancellationToken, Action? beforeVerification = null)
@@ -43,16 +53,19 @@ internal static class LauncherInstaller
                 await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken).ConfigureAwait(false);
                 await ExtractAsync(archive, artifact, payload.FullName, cancellationToken).ConfigureAwait(false);
             }
-            string versionedExecutable = Path.Combine(payload.FullName, PackageDirectoryName(artifact.Version),
-                $"Launcher-R{artifact.Version}.exe");
             string? executableHash = null;
-            if (File.Exists(versionedExecutable))
+            if (UsesLegacyLauncherLayout(artifact))
             {
-                await using var executable = File.OpenRead(versionedExecutable);
-                executableHash = Convert.ToHexString(await SHA256.HashDataAsync(executable, cancellationToken).ConfigureAwait(false));
+                string versionedExecutable = Path.Combine(payload.FullName, PackageDirectoryName(artifact),
+                    $"Launcher-R{artifact.Version}.exe");
+                if (File.Exists(versionedExecutable))
+                {
+                    await using var executable = File.OpenRead(versionedExecutable);
+                    executableHash = Convert.ToHexString(await SHA256.HashDataAsync(executable, cancellationToken).ConfigureAwait(false));
+                }
             }
             cancellationToken.ThrowIfCancellationRequested();
-            return new PreparedSetup(work, payload, artifact.Version, executableHash);
+            return new PreparedSetup(work, payload, artifact.Version, executableHash, RequiresScope(artifact));
         }
         catch
         {
@@ -68,9 +81,10 @@ internal static class LauncherInstaller
         catch (UnauthorizedAccessException) { }
     }
 
-    internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload, string version, string? executableHash) : IDisposable
+    internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload, string version, string? executableHash,
+        bool requiresScope) : IDisposable
     {
-        internal async Task<SetupAttempt?> RunAsync(IntPtr owner)
+        internal async Task<SetupAttempt?> RunAsync(IntPtr owner, InstallScope? scope)
         {
             SetupAttempt? attempt = null;
             if (executableHash is not null)
@@ -88,10 +102,17 @@ internal static class LauncherInstaller
                 ErrorDialog = true,
                 ErrorDialogParentHandle = owner
             };
-            using var setup = Process.Start(start) ?? throw new UpdateException("Windows did not start Launcher Setup.");
+            if (requiresScope)
+                start.ArgumentList.Add(scope switch
+                {
+                    InstallScope.User => "user",
+                    InstallScope.Machine => "machine",
+                    _ => throw new UpdateException("Setup requires an explicit installation scope.")
+                });
+            using var setup = Process.Start(start) ?? throw new UpdateException("Windows did not start Setup.");
             await setup.WaitForExitAsync().ConfigureAwait(false);
             if (setup.ExitCode != 0)
-                throw new UpdateException($"Launcher Setup exited with code {setup.ExitCode}.");
+                throw new UpdateException($"Setup exited with code {setup.ExitCode}.");
             return attempt;
         }
 
@@ -101,20 +122,21 @@ internal static class LauncherInstaller
     internal static async Task ExtractAsync(Stream verifiedArchive, Artifact artifact, string stagingDirectory,
         CancellationToken cancellationToken)
     {
-        if (!SafeVersion(artifact.Version) || !verifiedArchive.CanSeek ||
+        if ((!UsesLegacyLauncherLayout(artifact) && !RequiresScope(artifact)) ||
+            !Protocol.IsIdentifier(artifact.Package, suite: true) || !SafeVersion(artifact.Version) || !verifiedArchive.CanSeek ||
             verifiedArchive.Length is <= 0 or > MaximumArchiveBytes)
-            throw new InvalidDataException("The Launcher package is not a supported ZIP archive.");
+            throw new InvalidDataException("The package is not a supported installer ZIP archive.");
 
         var staging = new DirectoryInfo(stagingDirectory);
         if (!staging.Exists || (staging.Attributes & FileAttributes.ReparsePoint) != 0 ||
             staging.EnumerateFileSystemInfos().Any())
-            throw new IOException("Launcher Setup requires an empty staging folder.");
+            throw new IOException("Setup requires an empty staging folder.");
 
         using var archive = new ZipArchive(verifiedArchive, ZipArchiveMode.Read, leaveOpen: true);
         if (archive.Entries.Count > MaximumEntries)
-            throw new InvalidDataException("The Launcher package contains too many entries.");
+            throw new InvalidDataException("The package contains too many entries.");
 
-        string package = PackageDirectoryName(artifact.Version);
+        string package = PackageDirectoryName(artifact);
         string prefix = package + "/";
         var files = new Dictionary<string, (ZipArchiveEntry Entry, bool Directory)>(StringComparer.OrdinalIgnoreCase);
         long remaining = MaximumExpandedBytes;
@@ -127,17 +149,17 @@ internal static class LauncherInstaller
                 (directory ? name == package : name is EntryPoint or "Portable.txt");
             if (!expected || name.Split('/').Any(part => !SafePathComponent(part)) ||
                 !RegularEntry(entry, directory) || !files.TryAdd(name, (entry, directory)))
-                throw new InvalidDataException("The Launcher package contains an invalid or duplicate entry.");
+                throw new InvalidDataException("The package contains an invalid or duplicate entry.");
 
             if (entry.Length < 0 || entry.Length > remaining)
-                throw new InvalidDataException("The expanded Launcher package exceeds its size limit.");
+                throw new InvalidDataException("The expanded package exceeds its size limit.");
             remaining -= entry.Length;
         }
 
         if (!files.ContainsKey(EntryPoint) || !files.ContainsKey("Portable.txt") ||
             !files.TryGetValue(prefix + "Install.ps1", out var setup) || setup.Directory ||
             setup.Entry.FullName != prefix + "Install.ps1")
-            throw new InvalidDataException("The Launcher package is missing its setup files.");
+            throw new InvalidDataException("The package is missing its setup files.");
 
         var buffer = new byte[64 * 1024];
         foreach (var (name, (entry, directory)) in files)
@@ -161,7 +183,8 @@ internal static class LauncherInstaller
         }
     }
 
-    private static string PackageDirectoryName(string version) => $"Launcher-R{version}-windows-x64";
+    private static string PackageDirectoryName(Artifact artifact) =>
+        $"{(UsesLegacyLauncherLayout(artifact) ? "Launcher" : artifact.Package)}-R{artifact.Version}-windows-x64";
 
     private static async Task ExtractFileAsync(ZipArchiveEntry entry, string destination, byte[] buffer,
         CancellationToken cancellationToken)
@@ -176,12 +199,12 @@ internal static class LauncherInstaller
             if (count == 0)
                 break;
             if (count > remaining)
-                throw new InvalidDataException("A Launcher package file exceeds its declared size.");
+                throw new InvalidDataException("A package file exceeds its declared size.");
             remaining -= count;
             await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
         }
         if (remaining != 0)
-            throw new InvalidDataException("A Launcher package file is incomplete.");
+            throw new InvalidDataException("A package file is incomplete.");
     }
 
     private static bool SafeVersion(string text) =>

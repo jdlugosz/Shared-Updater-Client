@@ -13,12 +13,12 @@ internal static class LauncherArchiveSignature
         CancellationToken cancellationToken)
     {
         using var resource = typeof(LauncherArchiveSignature).Assembly.GetManifestResourceStream(CertificateResource)
-            ?? throw new UpdateException("This updater build has no Launcher package signing certificate.");
+            ?? throw new UpdateException("This updater build has no package signing certificate.");
         using var encodedCertificate = new MemoryStream();
         resource.CopyTo(encodedCertificate);
         using var certificate = X509CertificateLoader.LoadCertificate(encodedCertificate.ToArray());
         using var publisher = certificate.GetRSAPublicKey()
-            ?? throw new UpdateException("The Launcher package signing certificate has no RSA key.");
+            ?? throw new UpdateException("The package signing certificate has no RSA key.");
         await VerifyAsync(transport, artifact, pinnedArchive, publisher, cancellationToken).ConfigureAwait(false);
     }
 
@@ -36,7 +36,7 @@ internal static class LauncherArchiveSignature
         var signature = await transport.DownloadSignatureAsync(artifact.DownloadUri, (publisher.KeySize + 7) / 8,
             cancellationToken).ConfigureAwait(false);
         if (!publisher.VerifyHash(hash, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
-            throw new UpdateException("The installer archive is not signed by the trusted Launcher publisher.");
+            throw new UpdateException("The installer archive is not signed by the trusted publisher.");
 
         pinnedArchive.Position = 0;
     }

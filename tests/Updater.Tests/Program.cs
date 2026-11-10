@@ -40,6 +40,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Verified download preserves Windows Internet origin", VerifyDownloadAsync),
     ("Verified download history matches the exact artifact bytes across sessions", () => RunSync(CheckDownloadHistory)),
     ("Install authenticates and extracts a Launcher ZIP", VerifyInstallerArchiveAsync),
+    ("An opted-in product uses its own scoped installer and archive layout", VerifyScopedProductArchiveAsync),
     ("Installer extraction rejects unsafe entries", RejectUnsafeInstallerArchiveAsync),
     ("Unverified downloads leave no files", RejectInvalidDownloadsAsync),
     ("Canceled download removes the partial file", CancelDownloadAsync),
@@ -176,7 +177,7 @@ static void ChooseUpdatePresentation()
 {
     var upgrade = Parse(FeedFixture()).Artifacts.Single();
     Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: false, upgrade, canOpenSetup: true) ==
-        SharedUpdater.Program.UpdatePresentation.LauncherSetup, "A supported automatic upgrade opens interactive Setup directly.");
+        SharedUpdater.Program.UpdatePresentation.ProductSetup, "A supported automatic upgrade opens interactive Setup directly.");
     Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: true, upgrade, canOpenSetup: true) ==
         SharedUpdater.Program.UpdatePresentation.PackageList, "Manual checks leave the choice in the package list.");
     Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: false, upgrade, canOpenSetup: false) ==
@@ -658,7 +659,7 @@ static void CheckRecoveryCatalogFlow()
     var setup = new LauncherUpdateReceipt(Guid.NewGuid(), DateTimeOffset.UtcNow,
         new("1.1.0.24", new string('A', 64)), new("1.1.0.26", new string('B', 64)), target,
         LauncherActiveState.MatchesReceipt);
-    var attempt = new LauncherInstaller.SetupAttempt(setup.TransactionId, setup.Current.Version, setup.Current.Sha256);
+    var attempt = new ProductInstaller.SetupAttempt(setup.TransactionId, setup.Current.Version, setup.Current.Sha256);
     Require(LauncherRecovery.FindCommittedSetup(attempt, setup, null) == setup, "Match the committed Setup's actual scope.");
     Require(LauncherRecovery.FindCommittedSetup(attempt, setup, setup with { Target = target with { Scope = InstallScope.Machine } }) is null,
         "Two matching registrations do not identify a unique completed installation.");
@@ -978,10 +979,10 @@ static async Task VerifyInstallerArchiveAsync()
     const string setupScript = "Launcher-R1.1.0.20-windows-x64/Install.ps1";
     var payload = InstallerZip("Install.cmd", "Portable.txt", setupScript);
     var artifact = LauncherZipArtifact(payload);
-    Require(LauncherInstaller.Supports("launcher", artifact) == (UpdatePolicy.NativePlatform == "windows-x64"),
+    Require(ProductInstaller.Supports("launcher", artifact) == (UpdatePolicy.NativePlatform == "windows-x64"),
         "Only a native Launcher installer is offered for installation.");
-    Require(!LauncherInstaller.Supports("other", artifact) &&
-        !LauncherInstaller.Supports("launcher", artifact with { Kind = "documentation" }),
+    Require(!ProductInstaller.Supports("other", artifact) &&
+        !ProductInstaller.Supports("launcher", artifact with { Kind = "documentation" }),
         "Other suites and related material remain downloads.");
 
     using var key = RSA.Create(2048);
@@ -998,7 +999,7 @@ static async Task VerifyInstallerArchiveAsync()
     var folder = Directory.CreateTempSubdirectory("updater-installer-test-");
     try
     {
-        await LauncherInstaller.ExtractAsync(input, artifact, folder.FullName, CancellationToken.None);
+        await ProductInstaller.ExtractAsync(input, artifact, folder.FullName, CancellationToken.None);
         Require(File.Exists(Path.Combine(folder.FullName, setupScript)), "Setup's versioned sibling tree was extracted.");
         Throws<FileNotFoundException>(() => File.ReadAllText(Path.Combine(folder.FullName, "Install.cmd:Zone.Identifier")));
         Require(File.ReadAllText(Path.Combine(folder.FullName, setupScript + ":Zone.Identifier")).Contains("ZoneId=3", StringComparison.Ordinal),
@@ -1015,6 +1016,51 @@ static async Task VerifyInstallerArchiveAsync()
         substitutedArchive, key, CancellationToken.None));
 }
 
+static async Task VerifyScopedProductArchiveAsync()
+{
+    const string suite = "theater-clock";
+    const string script = "theater-clock-R0.1.2-windows-x64/Install.ps1";
+    var payload = InstallerZip("Install.cmd", "Portable.txt", script);
+    var artifact = LauncherZipArtifact(payload) with
+    {
+        Package = suite, Version = "0.1.2", Build = "theater-clock-0-1-2",
+        Tracks = ["development"], Requirements = [ProductInstaller.ScopedSetupCapability]
+    };
+    bool supported = UpdatePolicy.NativePlatform == "windows-x64";
+    Require(ProductInstaller.Supports(suite, artifact) == supported && ProductInstaller.RequiresScope(artifact),
+        "The product opts into the shared setup format and needs a scope.");
+    Require(!ProductInstaller.CanInstall(suite, artifact, null) && !ProductInstaller.Supports("another", artifact) &&
+        !ProductInstaller.Supports(suite, artifact with { Requirements = [] }) &&
+        !ProductInstaller.Supports(suite, artifact with { Requirements = [ProductInstaller.ScopedSetupCapability, "unknown"] }),
+        "Cross-product archives, unknown requirements and ambiguous launch scopes cannot start Setup.");
+    var registration = new SuiteRegistration(suite, "0.1.1", "theater-clock-0-1-1");
+    var feed = new AtomFeed(suite, "fixture", [artifact]);
+    Require(UpdatePolicy.FindUpgrade(feed, registration, "windows-x64", "development") == (supported ? artifact : null),
+        "Automatic selection recognizes the supported scoped installer capability.");
+    Require(UpdatePolicy.FindUpgrade(feed with { Suite = "another" }, registration, "windows-x64", "development") is null,
+        "A mismatched suite cannot recommend the scoped installer.");
+
+    var folder = Directory.CreateTempSubdirectory("updater-scoped-product-test-");
+    try
+    {
+        using var wrong = new MemoryStream(InstallerZip("Install.cmd", "Portable.txt", "TheaterClock-R0.1.2-windows-x64/Install.ps1"));
+        await ThrowsAsync<InvalidDataException>(() => ProductInstaller.ExtractAsync(wrong, artifact, folder.FullName,
+            CancellationToken.None));
+        Require(!folder.EnumerateFileSystemInfos().Any(), "The setup directory must match the suite exactly.");
+        using var archive = new MemoryStream(payload);
+        await ProductInstaller.ExtractAsync(archive, artifact, folder.FullName, CancellationToken.None);
+        Require(File.Exists(Path.Combine(folder.FullName, script)), "The suite's exact package directory was extracted.");
+
+        using var prepared = new ProductInstaller.PreparedSetup(folder, folder, artifact.Version, null, requiresScope: true);
+        await ThrowsAsync<UpdateException>(() => prepared.RunAsync(IntPtr.Zero, null));
+    }
+    finally
+    {
+        if (Directory.Exists(folder.FullName))
+            folder.Delete(recursive: true);
+    }
+}
+
 static async Task RejectUnsafeInstallerArchiveAsync()
 {
     const string prefix = "Launcher-R1.1.0.20-windows-x64/";
@@ -1028,7 +1074,7 @@ static async Task RejectUnsafeInstallerArchiveAsync()
         var folder = Directory.CreateTempSubdirectory("updater-unsafe-archive-test-");
         try
         {
-            await ThrowsAsync<InvalidDataException>(() => LauncherInstaller.ExtractAsync(archive, LauncherZipArtifact(payload),
+            await ThrowsAsync<InvalidDataException>(() => ProductInstaller.ExtractAsync(archive, LauncherZipArtifact(payload),
                 folder.FullName, CancellationToken.None));
             Require(!folder.EnumerateFileSystemInfos().Any(), "Unsafe ZIP entries fail before writing files.");
         }
