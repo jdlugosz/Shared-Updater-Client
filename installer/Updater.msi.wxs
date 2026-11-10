@@ -38,15 +38,25 @@
       </Directory>
     </StandardDirectory>
 
+    <StandardDirectory Id="ProgramMenuFolder" />
+
     <DirectoryRef Id="InstallFolder">
+      <!-- The advertised shortcut uses the EXE key path. Keep the existing
+           registry key path and component ID for the discovery registration. -->
+      <Component Id="UpdaterExecutable" Guid="{46A1602B-8E4C-402C-A7EC-A901B592165F}" Bitness="always64">
+        <File Id="UpdaterExe" Source="$(var.PublishDir)\Updater.exe" KeyPath="yes">
+          <Shortcut Id="OpenLauncherRecovery" Directory="ProgramMenuFolder" Name="Launcher Update History and Recovery"
+                    Description="Review the last Długosz Launcher update" Advertise="yes"
+                    Arguments="launcher --recovery" WorkingDirectory="InstallFolder" />
+        </File>
+      </Component>
       <Component Id="UpdaterClient" Guid="{455A7C0F-4700-42B2-8A7A-BC49AA4C9AB5}" Bitness="always64">
-        <File Id="UpdaterExe" Source="$(var.PublishDir)\Updater.exe" />
         <File Source="$(var.PublishDir)\Updater.dll" />
         <File Source="$(var.PublishDir)\Updater.deps.json" />
         <File Source="$(var.PublishDir)\Updater.runtimeconfig.json" />
 
         <RegistryKey Root="HKMU" Key="Software\Długosz\Updater\Client">
-          <RegistryValue Name="ExecutablePath" Type="string" Value="[#UpdaterExe]" KeyPath="yes" />
+          <RegistryValue Name="ExecutablePath" Type="string" Value="[InstallFolder]Updater.exe" KeyPath="yes" />
           <RegistryValue Name="Version" Type="string" Value="$(var.Version)" />
         </RegistryKey>
 
@@ -70,6 +80,7 @@
 
     <Feature Id="SharedUpdater" Title="Shared Updater Client">
       <ComponentRef Id="UpdaterClient" />
+      <ComponentRef Id="UpdaterExecutable" />
       <ComponentRef Id="UserInstallationId" />
       <ComponentRef Id="MachineInstallationId" />
     </Feature>
