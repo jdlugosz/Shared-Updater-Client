@@ -28,6 +28,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Launcher recovery validates the installer receipt and active executable", () => RunSync(CheckRecoveryReceipt)),
     ("Launcher recovery keeps only the verified transaction for this Windows account", () => RunSync(CheckRecoveryReview)),
     ("Launcher review follows verified Setup, returns from the catalog, and yields to Updater Setup", () => RunSync(CheckRecoveryCatalogFlow)),
+    ("Standalone Launcher recovery browses only by request and reopens offline diagnostics", () => RunSync(CheckStandaloneRecoveryCatalog)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
@@ -679,14 +680,19 @@ static void CheckRecoveryCatalogFlow()
         ["review", "catalog", "User setup review"], 0);
     CheckFlow(false, [done], [new(0, SetupReview: setup)],
         ["catalog", "User setup review"], 0, scope: null);
+    CheckFlow(false, [], [new(1)], ["catalog"], 1, skipInitialReview: true);
+    CheckFlow(false, [done], [new(0, SetupReview: setup)],
+        ["catalog", "User setup review"], 0, skipInitialReview: true);
+    CheckFlow(false, [], [new(0, UpdaterHandoffAccepted: true)], ["catalog"], 0, skipInitialReview: true);
 
     static void CheckFlow(bool resuming, LauncherRecovery.ReviewAction[] reviewActions, SharedUpdater.Program.CheckResult[] results,
-        string[] expected, int exitCode, bool manual = true, InstallScope? scope = InstallScope.Machine)
+        string[] expected, int exitCode, bool manual = true, InstallScope? scope = InstallScope.Machine,
+        bool skipInitialReview = false)
     {
         var reviews = new Queue<LauncherRecovery.ReviewAction>(reviewActions);
         var checks = new Queue<SharedUpdater.Program.CheckResult>(results);
         var calls = new List<string>();
-        int actual = SharedUpdater.Program.RunLauncherReview(manual, resuming, scope, (selected, receipt, automatic) =>
+        var actual = SharedUpdater.Program.RunLauncherReview(manual, resuming, scope, (selected, receipt, automatic) =>
         {
             calls.Add(receipt is null ? "review" : $"{(automatic ? "automatic " : "")}{selected} setup review");
             return reviews.Dequeue();
@@ -695,9 +701,64 @@ static void CheckRecoveryCatalogFlow()
             calls.Add(!browseManually ? "automatic check" : afterSetup ? "resumed catalog" :
                 selected == InstallScope.User ? "User catalog" : "catalog");
             return checks.Dequeue();
-        });
-        Require(actual == exitCode && calls.SequenceEqual(expected) && reviews.Count == 0 && checks.Count == 0,
+        }, skipInitialReview);
+        Require(actual.ExitCode == exitCode && actual.UpdaterHandoffAccepted == results.LastOrDefault().UpdaterHandoffAccepted &&
+            calls.SequenceEqual(expected) && reviews.Count == 0 && checks.Count == 0,
             "Expected recovery flow " + string.Join(" → ", expected) + "; got " + string.Join(" → ", calls));
+    }
+}
+
+static void CheckStandaloneRecoveryCatalog()
+{
+    var folder = Directory.CreateTempSubdirectory("Dlugosz-Recovery-Catalog-Test-");
+    string manifest = Path.Combine(folder.FullName, "Launcher.install-manifest.json");
+    var machine = new LauncherRegisteredTarget(InstallScope.Machine, folder.FullName, "", "1.1.0.26");
+    var personal = machine with { Scope = InstallScope.User, UserSid = "S-1-5-21-1-2-3-1001" };
+    try
+    {
+        var missing = LauncherRecovery.ReadInstallation(InstallScope.Machine, _ => machine);
+        Require(missing.Target == machine && missing.Receipt is null && !missing.IsPending,
+            "A registered installation with no receipt still identifies a catalog target.");
+
+        const string legacyManifest = """{"SchemaVersion":1,"Files":[]}""";
+        File.WriteAllText(manifest, legacyManifest);
+        var legacy = LauncherRecovery.ReadInstallation(InstallScope.User, _ => personal);
+        Require(legacy.Target == personal && legacy.Receipt is null && File.ReadAllText(manifest) == legacyManifest,
+            "A legacy manifest leaves a browsable target and is read without modifying it.");
+        Require(LauncherRecovery.ReadInstallation(InstallScope.Machine, _ => personal).Target is null &&
+            LauncherRecovery.ReadInstallation(InstallScope.User, _ => null).Target is null,
+            "A missing or wrong-scope registration supplies no catalog target.");
+
+        CheckFlow(null, [null], [], ["offline"], 0);
+        CheckFlow(null, [machine, personal, null], [new(0), new(1)],
+            ["offline", "Machine catalog", "offline", "User catalog", "offline"], 0);
+        CheckFlow(InstallScope.User, [personal], [new(7, UpdaterHandoffAccepted: true)],
+            ["User offline", "User catalog"], 7);
+    }
+    finally
+    {
+        File.Delete(manifest);
+        folder.Delete();
+    }
+
+    static void CheckFlow(InstallScope? initialScope, LauncherRegisteredTarget?[] choices,
+        SharedUpdater.Program.CheckResult[] results, string[] expected, int exitCode)
+    {
+        var offlineChoices = new Queue<LauncherRegisteredTarget?>(choices);
+        var catalogResults = new Queue<SharedUpdater.Program.CheckResult>(results);
+        var calls = new List<string>();
+        int actual = SharedUpdater.Program.RunStandaloneRecovery(initialScope, scope =>
+        {
+            Require(scope == initialScope, "Return to the original offline scope after browsing.");
+            calls.Add(scope is null ? "offline" : $"{scope} offline");
+            return offlineChoices.Dequeue();
+        }, target =>
+        {
+            calls.Add($"{target.Scope} catalog");
+            return catalogResults.Dequeue();
+        });
+        Require(actual == exitCode && calls.SequenceEqual(expected) && offlineChoices.Count == 0 && catalogResults.Count == 0,
+            "Expected standalone recovery flow " + string.Join(" → ", expected) + "; got " + string.Join(" → ", calls));
     }
 }
 

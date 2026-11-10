@@ -10,7 +10,12 @@ namespace SharedUpdater;
 
 internal enum LauncherActiveState { MatchesReceipt, Missing, Mismatch, Unreadable }
 
-internal sealed record LauncherRegisteredTarget(InstallScope Scope, string Directory, string UserSid, string DisplayVersion);
+internal sealed record LauncherRegisteredTarget(InstallScope Scope, string Directory, string UserSid, string DisplayVersion)
+{
+    internal bool IsSameInstallation(LauncherRegisteredTarget other) =>
+        Scope == other.Scope && UserSid == other.UserSid &&
+        string.Equals(Directory, other.Directory, StringComparison.OrdinalIgnoreCase);
+}
 
 internal sealed record LauncherReceiptBuild(string Version, string Sha256);
 

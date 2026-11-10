@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security;
@@ -8,20 +9,20 @@ internal static class LauncherRecovery
 {
     internal enum ReviewAction { NotPending, Finished, MoreOptions }
 
-    private sealed record Installation(InstallScope Scope, LauncherUpdateReceipt? Receipt, bool? Kept)
+    internal sealed record Installation(InstallScope Scope, LauncherRegisteredTarget? Target, LauncherUpdateReceipt? Receipt,
+        bool? Kept)
     {
         // Protect a receipt until the current account's Keep decision can be confirmed.
         internal bool IsPending => Receipt is not null && Kept != true;
     }
 
-    internal static int Show(InstallScope? scope)
-    {
-        Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine], pendingOnly: false);
-        return 0;
-    }
+    private readonly record struct DialogResult(ReviewAction Action, LauncherRegisteredTarget? BrowseTarget = null);
+
+    internal static LauncherRegisteredTarget? ShowStandalone(InstallScope? scope) =>
+        Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine], pendingOnly: false).BrowseTarget;
 
     internal static ReviewAction ShowPending(InstallScope scope, LauncherUpdateReceipt? setupReceipt = null,
-        bool automatic = false) => Show([scope], pendingOnly: true, setupReceipt, automatic);
+        bool automatic = false) => Show([scope], pendingOnly: true, setupReceipt, automatic).Action;
 
     internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).IsPending;
 
@@ -46,7 +47,7 @@ internal static class LauncherRecovery
         return matchesPersonal == matchesMachine ? null : matchesPersonal ? personal : machine;
     }
 
-    private static ReviewAction Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
+    private static DialogResult Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
         bool automatic = false)
     {
         string? notice = null;
@@ -57,7 +58,7 @@ internal static class LauncherRecovery
             bool justUpdated = setupReceipt is not null &&
                 installations.Any(installation => installation.IsPending && installation.Receipt == setupReceipt);
             if (pendingOnly && (!pending || (setupReceipt is not null && !justUpdated)) && notice is null)
-                return ReviewAction.NotPending;
+                return new(ReviewAction.NotPending);
 
             string text = string.Join("\n\n", installations.Select(Describe));
             if (justUpdated && automatic)
@@ -94,6 +95,20 @@ internal static class LauncherRecovery
             if (choices.Count != 0)
                 page.Text += "\n\nKeeping a version saves the decision for this Windows account.";
 
+            var browse = new Dictionary<TaskDialogButton, LauncherRegisteredTarget>();
+            if (!pendingOnly)
+            {
+                var targets = installations.Select(installation => installation.Target).OfType<LauncherRegisteredTarget>().ToArray();
+                foreach (var target in targets)
+                {
+                    var button = new TaskDialogButton(targets.Length > 1
+                        ? $"Browse packages… ({ScopeName(target.Scope)})" : "&Browse packages…");
+                    page.Buttons.Add(button);
+                    browse.Add(button, target);
+                }
+                if (browse.Count != 0)
+                    page.Text += "\n\nBrowse packages to check the update server for the selected installation.";
+            }
             var more = pendingOnly && pending ? new TaskDialogButton("&More options") : null;
             if (more is not null)
                 page.Buttons.Add(more);
@@ -102,16 +117,18 @@ internal static class LauncherRecovery
             page.DefaultButton = close;
             var choice = TaskDialog.ShowDialog(page);
             if (more is not null && choice == more)
-                return ReviewAction.MoreOptions;
+                return new(ReviewAction.MoreOptions);
+            if (browse.TryGetValue(choice, out var targetChoice))
+                return new(ReviewAction.Finished, targetChoice);
             if (!choices.TryGetValue(choice, out var receipt))
-                return ReviewAction.Finished;
+                return new(ReviewAction.Finished);
 
             try
             {
                 if (LauncherReviewState.TryKeep(receipt))
                 {
                     if (pendingOnly)
-                        return ReviewAction.Finished;
+                        return new(ReviewAction.Finished);
                     notice = null;
                 }
                 else
@@ -126,20 +143,35 @@ internal static class LauncherRecovery
         }
     }
 
-    private static Installation ReadInstallation(InstallScope scope)
+    private static Installation ReadInstallation(InstallScope scope) =>
+        ReadInstallation(scope, LauncherUpdateReceiptReader.ReadRegisteredTarget);
+
+    internal static Installation ReadInstallation(InstallScope scope,
+        Func<InstallScope, LauncherRegisteredTarget?> readTarget)
     {
-        var receipt = LauncherUpdateReceiptReader.Read(scope);
+        LauncherRegisteredTarget? target;
+        try { target = readTarget(scope); }
+        catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception or ArgumentException or NotSupportedException)
+        {
+            return new(scope, null, null, null);
+        }
+
+        if (target is null || target.Scope != scope)
+            return new(scope, null, null, null);
+        var receipt = LauncherUpdateReceiptReader.Read(target);
         if (receipt is null)
-            return new(scope, null, null);
-        try { return new(scope, receipt, LauncherReviewState.IsKept(receipt)); }
-        catch (Exception error) when (IsSettingsFailure(error)) { return new(scope, receipt, null); }
+            return new(scope, target, null, null);
+        try { return new(scope, target, receipt, LauncherReviewState.IsKept(receipt)); }
+        catch (Exception error) when (IsSettingsFailure(error)) { return new(scope, target, receipt, null); }
     }
 
     private static string Describe(Installation installation)
     {
         string scopeName = ScopeName(installation.Scope);
         if (installation.Receipt is not { } receipt)
-            return $"{scopeName}\nNo matching update receipt was found.";
+            return installation.Target is { } target
+                ? $"{scopeName}\n{target.Directory}\nRegistered version {target.DisplayVersion}.\nNo matching update receipt was found."
+                : $"{scopeName}\nNo matching update receipt was found.";
 
         string time = receipt.CommittedUtc.UtcDateTime.ToString("u", CultureInfo.InvariantCulture);
         string active = receipt.ActiveState switch

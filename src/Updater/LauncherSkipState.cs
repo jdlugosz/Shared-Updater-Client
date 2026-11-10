@@ -60,7 +60,7 @@ internal static class LauncherSkipState
         Func<InstallScope, LauncherRegisteredTarget?> readTarget, Func<bool, RegistryKey?> openStateForWrite)
     {
         if (artifact.Package != "launcher" || !Protocol.IsIdentifier(artifact.Build) ||
-            readTarget(expected.Scope) is not { } current || !SameInstallation(expected, current))
+            readTarget(expected.Scope) is not { } current || !expected.IsSameInstallation(current))
             return false;
 
         using var state = openStateForWrite(skipped);
@@ -99,10 +99,6 @@ internal static class LauncherSkipState
             throw new InvalidDataException("Saved Launcher skips contain a duplicate build ID.");
         return result;
     }
-
-    private static bool SameInstallation(LauncherRegisteredTarget first, LauncherRegisteredTarget second) =>
-        first.Scope == second.Scope && first.UserSid == second.UserSid &&
-        string.Equals(first.Directory, second.Directory, StringComparison.OrdinalIgnoreCase);
 
     private static string ValueName(LauncherRegisteredTarget target)
     {

@@ -31,14 +31,14 @@ internal static class Program
         if (!resuming && UpdaterSelfInstall.IsInstallationUpdating())
             return 0;
         if (recovery)
-            return LauncherRecovery.Show(scope);
+            return RunStandaloneRecovery(scope, LauncherRecovery.ShowStandalone, BrowseRecoveryCatalog);
 
         try
         {
             if (resuming)
                 UpdaterSelfInstall.CleanAfterResume();
             string? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
-            return Run(suite, manual, scope, anchor, resuming, resumeNotice);
+            return Run(suite, manual, scope, anchor, resuming, resumeNotice).ExitCode;
         }
         catch (Exception ex) when (IsSettingsFailure(ex))
         {
@@ -46,37 +46,72 @@ internal static class Program
         }
     }
 
-    private static int Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming, string? resumeNotice)
+    internal static int RunStandaloneRecovery(InstallScope? scope,
+        Func<InstallScope?, LauncherRegisteredTarget?> show, Func<LauncherRegisteredTarget, CheckResult> browse)
+    {
+        while (show(scope) is { } target)
+        {
+            var result = browse(target);
+            if (result.UpdaterHandoffAccepted)
+                return result.ExitCode;
+        }
+        return 0;
+    }
+
+    private static CheckResult BrowseRecoveryCatalog(LauncherRegisteredTarget target)
+    {
+        try
+        {
+            return Run("launcher", manual: true, target.Scope, anchor: null, resuming: false, resumeNotice: null,
+                recoveryTarget: target);
+        }
+        catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception)
+        {
+            return new(ReportSettingsFailure(manual: true));
+        }
+    }
+
+    private static CheckResult Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming,
+        string? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null)
     {
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
         {
             if (manual)
                 MessageBox.Show("This application suite already has an updater session open.", "Shared Updater");
-            return 0;
+            return new(0);
+        }
+
+        if (recoveryTarget is not null &&
+            (LauncherUpdateReceiptReader.ReadRegisteredTarget(recoveryTarget.Scope) is not { } current ||
+                !recoveryTarget.IsSameInstallation(current)))
+        {
+            ShowError("The registered Launcher installation changed. Review its current information before browsing packages.");
+            return new(1);
         }
 
         if (suite == "launcher")
             return RunLauncherReview(manual, resuming, scope, LauncherRecovery.ShowPending,
                 (browseManually, afterSetup, selectedScope) =>
-                    Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null));
+                    Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null),
+                skipInitialReview: recoveryTarget is not null);
 
-        return Check(suite, manual, scope, anchor, resuming, resumeNotice).ExitCode;
+        return Check(suite, manual, scope, anchor, resuming, resumeNotice);
     }
 
-    internal static int RunLauncherReview(bool manual, bool resuming, InstallScope? scope,
+    internal static CheckResult RunLauncherReview(bool manual, bool resuming, InstallScope? scope,
         Func<InstallScope, LauncherUpdateReceipt?, bool, LauncherRecovery.ReviewAction> review,
-        Func<bool, bool, InstallScope?, CheckResult> check)
+        Func<bool, bool, InstallScope?, CheckResult> check, bool skipInitialReview = false)
     {
         // A resumed manual self-update restores its catalog and Setup notice first.
         bool returnToReview = manual && resuming;
         LauncherUpdateReceipt? setupReceipt = null;
         bool automaticSetup = false;
-        if (manual && !resuming && scope is { } initialScope)
+        if (manual && !resuming && !skipInitialReview && scope is { } initialScope)
         {
             var first = review(initialScope, null, false);
             if (first == LauncherRecovery.ReviewAction.Finished)
-                return 0;
+                return new(0);
             returnToReview = first == LauncherRecovery.ReviewAction.MoreOptions;
         }
 
@@ -84,7 +119,7 @@ internal static class Program
         {
             var result = check(manual, resuming, scope);
             if (result.UpdaterHandoffAccepted)
-                return result.ExitCode;
+                return result;
             if (result.SetupReview is { } committed)
             {
                 scope = committed.Target.Scope;
@@ -93,7 +128,7 @@ internal static class Program
                 returnToReview = true;
             }
             if (!returnToReview || scope is not { } selected)
-                return result.ExitCode;
+                return result;
             var action = review(selected, setupReceipt, automaticSetup);
             if (action == LauncherRecovery.ReviewAction.NotPending && setupReceipt is not null && result.SetupReview is null)
             {
@@ -103,7 +138,7 @@ internal static class Program
                 action = review(selected, null, false);
             }
             if (action != LauncherRecovery.ReviewAction.MoreOptions)
-                return result.ExitCode;
+                return result;
             manual = true;
             resuming = false;
         }

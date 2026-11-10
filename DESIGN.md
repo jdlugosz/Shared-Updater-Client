@@ -57,6 +57,8 @@ Offer **Download** for every artifact the client can verify. Offer **Install** f
 
 Launcher Setup records the previous and current executable versions and digests for a committed update. **Launcher Update History and Recovery** in Start opens the Updater's offline `launcher --recovery` view. It validates the receipt against the registered installation and checks the active executable. **Keep this version** verifies the receipt again and records a decision for that transaction and Windows account. **Review later** leaves it pending. The remaining recovery behavior below builds on this receipt.
 
+Standalone recovery checks the server only when the user chooses **Browse packages…** for an identified registered installation. A missing or legacy receipt still permits browsing. The offline dialog closes first, then the Updater checks the selected registration again under the normal suite session lock. The catalog opens directly and can show the usual review after a verified Launcher Setup. Dismissal or a dismissed feed error returns to a fresh offline view. An accepted Updater Client handoff exits so its Setup can run.
+
 A scoped manual **Check now** opens a pending review before reading the catalog. **More options** opens the catalog and its dismissal returns to a fresh read of the same installation's review. If the Updater accepts a self-update handoff, it exits so Setup can run. The resumed manual check shows the Setup result in the catalog first, then returns to any pending review.
 
 A scoped automatic check still fetches the feed, gives Updater Client self-updates priority, and records a successful check. A pending Launcher review suppresses both the automatic Launcher Setup and its fallback package prompt for that scope.
