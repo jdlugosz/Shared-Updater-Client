@@ -42,6 +42,10 @@ Open **Launcher Update History and Recovery** from Start, or use the command abo
 
 **Keep this version** records a decision for the verified update and the current Windows account, including when Launcher was installed for all users. **Review later** leaves the decision pending. Automatic review and rollback are described in the recovery design.
 
+**About → Check now** on a registered Launcher installation opens its pending review before checking the feed. Choose **More options** to open the catalog. Dismissing the catalog returns to the pending review for that installation. If you upgrade the Updater Client from the catalog, Setup runs after the Updater exits and the resumed catalog displays the result before returning to review.
+
+While a decision is pending, automatic checks still fetch the feed and can update the Updater Client. They pause automatic Launcher installation for the copy under review.
+
 ## Try a feed connection failure
 
 From the project directory in 64-bit PowerShell, run a manual check for a temporary suite whose HTTPS endpoint is a closed loopback port. The normal Launcher check and its preferences stay separate from this test.

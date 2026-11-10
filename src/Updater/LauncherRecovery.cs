@@ -5,15 +5,30 @@ namespace SharedUpdater;
 
 internal static class LauncherRecovery
 {
+    internal enum ReviewAction { NotPending, Finished, MoreOptions }
+
     private sealed record Installation(InstallScope Scope, LauncherUpdateReceipt? Receipt, bool? Kept);
 
     internal static int Show(InstallScope? scope)
     {
-        InstallScope[] scopes = scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine];
+        Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine], pendingOnly: false);
+        return 0;
+    }
+
+    internal static ReviewAction ShowPending(InstallScope scope) => Show([scope], pendingOnly: true);
+
+    internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).Kept == false;
+
+    private static ReviewAction Show(InstallScope[] scopes, bool pendingOnly)
+    {
         string? notice = null;
         while (true)
         {
             Installation[] installations = [.. scopes.Select(ReadInstallation)];
+            bool pending = installations.Any(installation => installation.Kept == false);
+            if (pendingOnly && !pending && notice is null)
+                return ReviewAction.NotPending;
+
             string text = string.Join("\n\n", installations.Select(Describe));
             if (notice is not null)
                 text = $"{notice}\n\n{text}";
@@ -40,17 +55,30 @@ internal static class LauncherRecovery
             if (choices.Count != 0)
                 page.Text += "\n\nKeeping a version saves the decision for this Windows account.";
 
-            var close = installations.Any(installation => installation.Kept == false)
-                ? new TaskDialogButton("Review &later") : TaskDialogButton.Close;
+            var more = pendingOnly && pending ? new TaskDialogButton("&More options") : null;
+            if (more is not null)
+                page.Buttons.Add(more);
+            var close = pending ? new TaskDialogButton("Review &later") : TaskDialogButton.Close;
             page.Buttons.Add(close);
             page.DefaultButton = close;
-            if (!choices.TryGetValue(TaskDialog.ShowDialog(page), out var receipt))
-                return 0;
+            var choice = TaskDialog.ShowDialog(page);
+            if (more is not null && choice == more)
+                return ReviewAction.MoreOptions;
+            if (!choices.TryGetValue(choice, out var receipt))
+                return ReviewAction.Finished;
 
             try
             {
-                notice = LauncherReviewState.TryKeep(receipt) ? null :
-                    "The installation changed during review. Verify the information below before choosing again.";
+                if (LauncherReviewState.TryKeep(receipt))
+                {
+                    if (pendingOnly)
+                        return ReviewAction.Finished;
+                    notice = null;
+                }
+                else
+                {
+                    notice = "The installation changed during review. Verify the information below before choosing again.";
+                }
             }
             catch (Exception error) when (IsSettingsFailure(error))
             {

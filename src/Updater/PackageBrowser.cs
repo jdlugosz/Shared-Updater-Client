@@ -57,10 +57,11 @@ internal sealed class PackageBrowser : Form
     private readonly Label status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
     private CancellationTokenSource? transfer;
     private bool closeAfterTransfer;
+    private bool updaterHandoffAccepted;
     private bool setupRunning;
     private bool showUpdaterArtifacts;
 
-    internal static void Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
+    internal static bool Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null)
     {
         using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice);
@@ -68,6 +69,7 @@ internal sealed class PackageBrowser : Form
             BrowserPlacement.Attach(browser, about);
         browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
+        return browser.updaterHandoffAccepted;
     }
 
     private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
@@ -618,6 +620,7 @@ internal sealed class PackageBrowser : Form
                 });
                 await UpdaterSelfInstall.StartManualAsync(artifact, transport, feed.Suite, applicationScope, anchor,
                     cancellation.Token, progress);
+                updaterHandoffAccepted = true;
                 closeAfterTransfer = true;
             }
             else

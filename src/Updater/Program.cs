@@ -8,6 +8,7 @@ namespace SharedUpdater;
 internal static class Program
 {
     internal enum UpdatePresentation { None, PackageList, LauncherSetup }
+    internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false);
 
     [STAThread]
     private static int Main(string[] args)
@@ -38,11 +39,9 @@ internal static class Program
             string? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
             return Run(suite, manual, scope, anchor, resuming, resumeNotice);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException)
+        catch (Exception ex) when (IsSettingsFailure(ex))
         {
-            if (manual)
-                ShowError("Could not read or save the Windows updater settings.");
-            return 1;
+            return ReportSettingsFailure(manual);
         }
     }
 
@@ -56,10 +55,50 @@ internal static class Program
             return 0;
         }
 
+        if (manual && suite == "launcher" && scope is { } selectedScope)
+            return RunLauncherReview(resuming, () => LauncherRecovery.ShowPending(selectedScope),
+                afterSetup => Check(suite, manual, scope, anchor, afterSetup, afterSetup ? resumeNotice : null));
+
+        return Check(suite, manual, scope, anchor, resuming, resumeNotice).ExitCode;
+    }
+
+    internal static int RunLauncherReview(bool resuming, Func<LauncherRecovery.ReviewAction> review,
+        Func<bool, CheckResult> check)
+    {
+        if (!resuming)
+        {
+            var first = review();
+            if (first == LauncherRecovery.ReviewAction.NotPending)
+                return check(false).ExitCode;
+            if (first == LauncherRecovery.ReviewAction.Finished)
+                return 0;
+        }
+
+        // A resumed self-update first restores the browser and its Setup notice.
+        // Return to review only after the catalog window has closed normally.
+        while (true)
+        {
+            var result = check(resuming);
+            if (result.UpdaterHandoffAccepted || review() != LauncherRecovery.ReviewAction.MoreOptions)
+                return result.ExitCode;
+            resuming = false;
+        }
+    }
+
+    private static CheckResult Check(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
+        bool resuming, string? resumeNotice)
+    {
+        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice); }
+        catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual)); }
+    }
+
+    private static CheckResult CheckCatalog(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
+        bool resuming, string? resumeNotice)
+    {
         var settings = WindowsSettings.Read(suite, scope);
         if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
                 settings.AutomaticRetryAfterUtc, DateTimeOffset.UtcNow))
-            return 0;
+            return new(0);
 
         using var transport = new UpdateTransport();
         var installationId = WindowsSettings.GetInstallationId();
@@ -79,7 +118,7 @@ internal static class Program
                 if (!manual)
                     WindowsSettings.RecordAutomaticRetry(suite,
                         UpdatePolicy.AutomaticRetryTime(DateTimeOffset.UtcNow, failure.RetryAfter));
-                return 1;
+                return new(1);
             }
         }
 
@@ -93,26 +132,29 @@ internal static class Program
         {
             if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion,
                     UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, suite, scope))
-                return 0;
+                return new(0, UpdaterHandoffAccepted: true);
             WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         }
         var upgrade = UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track);
-        bool canOpenSetup = !manual && upgrade is not null && LauncherInstaller.CanInstall(suite, upgrade) &&
+        bool pendingReview = !manual && upgrade is not null && suite == "launcher" &&
+            scope is { } selectedScope && LauncherRecovery.HasPendingReview(selectedScope);
+        bool canOpenSetup = !manual && upgrade is not null && !pendingReview && LauncherInstaller.CanInstall(suite, upgrade) &&
             WindowsSettings.CanOpenLauncherSetupAutomatically(scope);
-        var presentation = ChooseUpdatePresentation(manual, upgrade, canOpenSetup);
+        var presentation = ChooseUpdatePresentation(manual, upgrade, canOpenSetup, pendingReview);
         if (presentation == UpdatePresentation.LauncherSetup)
-            return OpenLauncherSetup(transport, upgrade!);
-        if (presentation == UpdatePresentation.PackageList)
+            return new(OpenLauncherSetup(transport, upgrade!));
+        bool handoff = presentation == UpdatePresentation.PackageList &&
             PackageBrowser.Show(feed, transport, settings, anchor, scope,
                 showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice);
-        return 0;
+        return new(0, handoff);
     }
 
-    internal static UpdatePresentation ChooseUpdatePresentation(bool manual, Artifact? upgrade, bool canOpenSetup)
+    internal static UpdatePresentation ChooseUpdatePresentation(bool manual, Artifact? upgrade, bool canOpenSetup,
+        bool pendingReview = false)
     {
         if (manual)
             return UpdatePresentation.PackageList;
-        if (upgrade is null)
+        if (upgrade is null || pendingReview)
             return UpdatePresentation.None;
         return canOpenSetup ? UpdatePresentation.LauncherSetup : UpdatePresentation.PackageList;
     }
@@ -227,4 +269,14 @@ internal static class Program
 
     private static void ShowError(string message) =>
         MessageBox.Show(message, "Shared Updater", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+    private static bool IsSettingsFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException;
+
+    private static int ReportSettingsFailure(bool manual)
+    {
+        if (manual)
+            ShowError("Could not read or save the Windows updater settings.");
+        return 1;
+    }
 }

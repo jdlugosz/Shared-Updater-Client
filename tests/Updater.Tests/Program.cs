@@ -25,6 +25,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Launcher recovery checks the registration scope, directory, and owner", () => RunSync(CheckRecoveryRegistration)),
     ("Launcher recovery validates the installer receipt and active executable", () => RunSync(CheckRecoveryReceipt)),
     ("Launcher recovery keeps only the verified transaction for this Windows account", () => RunSync(CheckRecoveryReview)),
+    ("Manual Launcher review returns from the catalog and yields to Updater Setup", () => RunSync(CheckRecoveryCatalogFlow)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
@@ -181,6 +182,12 @@ static void ChooseUpdatePresentation()
         SharedUpdater.Program.UpdatePresentation.None, "An automatic check with no upgrade stays quiet.");
     Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: true, upgrade: null, canOpenSetup: false) ==
         SharedUpdater.Program.UpdatePresentation.PackageList, "Manual checks always show available packages.");
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: false, upgrade, canOpenSetup: true, pendingReview: true) ==
+        SharedUpdater.Program.UpdatePresentation.None, "A pending review pauses automatic Launcher Setup.");
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: false, upgrade, canOpenSetup: false, pendingReview: true) ==
+        SharedUpdater.Program.UpdatePresentation.None, "A pending review also suppresses the automatic package prompt.");
+    Require(SharedUpdater.Program.ChooseUpdatePresentation(manual: true, upgrade, canOpenSetup: true, pendingReview: true) ==
+        SharedUpdater.Program.UpdatePresentation.PackageList, "More options can open the catalog during a pending review.");
 }
 
 static void MatchInstalled()
@@ -621,6 +628,42 @@ static void CheckRecoveryReview()
     finally
     {
         registry.DeleteSubKeyTree(testKey, throwOnMissingSubKey: false);
+    }
+}
+
+static void CheckRecoveryCatalogFlow()
+{
+    const LauncherRecovery.ReviewAction pending = LauncherRecovery.ReviewAction.MoreOptions;
+    const LauncherRecovery.ReviewAction done = LauncherRecovery.ReviewAction.Finished;
+    const LauncherRecovery.ReviewAction absent = LauncherRecovery.ReviewAction.NotPending;
+
+    CheckFlow(false, [done], [], ["review"], 0);
+    CheckFlow(false, [absent], [new(0)], ["review", "catalog"], 0);
+    CheckFlow(false, [pending, pending, done], [new(0), new(0)],
+        ["review", "catalog", "review", "catalog", "review"], 0);
+    CheckFlow(false, [pending, absent], [new(1)], ["review", "catalog", "review"], 1);
+    CheckFlow(false, [pending], [new(0, UpdaterHandoffAccepted: true)], ["review", "catalog"], 0);
+    CheckFlow(true, [pending, done], [new(0), new(0)], ["resumed catalog", "review", "catalog", "review"], 0);
+    CheckFlow(true, [absent], [new(0)], ["resumed catalog", "review"], 0);
+    CheckFlow(true, [], [new(0, UpdaterHandoffAccepted: true)], ["resumed catalog"], 0);
+
+    static void CheckFlow(bool resuming, LauncherRecovery.ReviewAction[] reviewActions, SharedUpdater.Program.CheckResult[] results,
+        string[] expected, int exitCode)
+    {
+        var reviews = new Queue<LauncherRecovery.ReviewAction>(reviewActions);
+        var checks = new Queue<SharedUpdater.Program.CheckResult>(results);
+        var calls = new List<string>();
+        int actual = SharedUpdater.Program.RunLauncherReview(resuming, () =>
+        {
+            calls.Add("review");
+            return reviews.Dequeue();
+        }, afterSetup =>
+        {
+            calls.Add(afterSetup ? "resumed catalog" : "catalog");
+            return checks.Dequeue();
+        });
+        Require(actual == exitCode && calls.SequenceEqual(expected) && reviews.Count == 0 && checks.Count == 0,
+            "Expected recovery flow " + string.Join(" → ", expected) + "; got " + string.Join(" → ", calls));
     }
 }
 
