@@ -55,7 +55,7 @@ Offer **Download** for every artifact the client can verify. Offer **Install** f
 
 ## Proposed recovery
 
-Launcher Setup records the previous and current executable versions and digests for a committed update. The Updater's offline `launcher --recovery` view validates that receipt against the registered installation and checks the active executable. The remaining recovery behavior below builds on this receipt.
+Launcher Setup records the previous and current executable versions and digests for a committed update. **Launcher Update History and Recovery** in Start opens the Updater's offline `launcher --recovery` view. It validates the receipt against the registered installation and checks the active executable. **Keep this version** verifies the receipt again and records a decision for that transaction and Windows account. **Review later** leaves it pending. The remaining recovery behavior below builds on this receipt.
 
 Record the active and previous successful installation for each exact copy, including its scope, package, immutable build ID, platform artifact, and verified digest. The installer owns this record so it also captures manual and offline installations. Record a transition when setup has committed and the registered active build confirms the result. A download, a canceled setup, or a failed setup leaves the successful history intact.
 

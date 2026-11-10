@@ -24,6 +24,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Recovery is an independent, optionally scoped Launcher command", () => RunSync(CheckRecoveryArguments)),
     ("Launcher recovery checks the registration scope, directory, and owner", () => RunSync(CheckRecoveryRegistration)),
     ("Launcher recovery validates the installer receipt and active executable", () => RunSync(CheckRecoveryReceipt)),
+    ("Launcher recovery keeps only the verified transaction for this Windows account", () => RunSync(CheckRecoveryReview)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
@@ -536,6 +537,90 @@ static void CheckRecoveryReceipt()
     finally
     {
         folder.Delete(recursive: true);
+    }
+}
+
+static void CheckRecoveryReview()
+{
+    string directory = Path.Combine(Path.GetTempPath(), "Launcher");
+    var target = new LauncherRegisteredTarget(InstallScope.Machine, directory, "", "1.1.0.25");
+    var shown = new LauncherUpdateReceipt(Guid.NewGuid(), DateTimeOffset.UtcNow,
+        new("1.1.0.24", new string('A', 64)), new("1.1.0.25", new string('B', 64)), target,
+        LauncherActiveState.MatchesReceipt);
+    var newer = shown with { TransactionId = Guid.NewGuid() };
+    var differentHash = shown with { Current = shown.Current with { Sha256 = new string('C', 64) } };
+    var differentPath = shown with { Target = target with { Directory = directory + "-other" } };
+    var personal = shown with { Target = target with { Scope = InstallScope.User, UserSid = "S-1-5-21-1-2-3-1001" } };
+    var differentOwner = personal with { Target = personal.Target with { UserSid = "S-1-5-21-1-2-3-1002" } };
+    string testKey = $@"Software\SharedUpdater.Tests.{Guid.NewGuid():N}";
+    using var registry = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+    try
+    {
+        using var state = registry.CreateSubKey(testKey, RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile);
+        Require(!LauncherReviewState.IsKept(state, shown), "An untouched transaction is pending.");
+
+        LauncherUpdateReceipt? latest = shown;
+        int writes = 0;
+        InstallScope requested = default;
+        LauncherUpdateReceipt? Read(InstallScope scope)
+        {
+            requested = scope;
+            return latest;
+        }
+        RegistryKey OpenState()
+        {
+            writes++;
+            return registry.OpenSubKey(testKey, writable: true)!;
+        }
+
+        foreach (var invalid in new LauncherUpdateReceipt?[]
+        {
+            null, newer, differentHash, differentPath, personal,
+            shown with { ActiveState = LauncherActiveState.Missing },
+            shown with { ActiveState = LauncherActiveState.Mismatch },
+            shown with { ActiveState = LauncherActiveState.Unreadable }
+        })
+        {
+            latest = invalid;
+            Require(!LauncherReviewState.TryKeep(shown, Read, OpenState) && requested == InstallScope.Machine && writes == 0,
+                "Keep re-reads the selected scope and leaves state untouched if the receipt or active bytes changed.");
+        }
+
+        latest = shown with { Target = target with { Directory = directory.ToUpperInvariant() } };
+        Require(LauncherReviewState.TryKeep(shown, Read, OpenState) && writes == 1 &&
+            state.GetValueNames().Length == 1 && state.GetValueKind("AllUsers") == RegistryValueKind.String,
+            "A verified Keep writes one registry string for the selected scope.");
+        using (var reopened = registry.OpenSubKey(testKey))
+        {
+            Require(LauncherReviewState.IsKept(reopened, shown) &&
+                LauncherReviewState.IsKept(reopened, shown with { ActiveState = LauncherActiveState.Missing }),
+                "Reopening the review retains the decision and can still report a missing active executable.");
+            Require(!LauncherReviewState.IsKept(reopened, newer) && !LauncherReviewState.IsKept(reopened, differentHash) &&
+                !LauncherReviewState.IsKept(reopened, differentPath) && !LauncherReviewState.IsKept(reopened, personal),
+                "A different transaction, digest, path, or scope stays pending.");
+        }
+
+        latest = differentOwner;
+        Require(!LauncherReviewState.TryKeep(personal, Read, OpenState) && requested == InstallScope.User && writes == 1,
+            "A changed personal installation owner prevents acceptance.");
+        latest = personal;
+        Require(LauncherReviewState.TryKeep(personal, Read, OpenState) &&
+            LauncherReviewState.IsKept(state, personal) && LauncherReviewState.IsKept(state, shown) &&
+            !LauncherReviewState.IsKept(state, differentOwner),
+            "The personal decision applies only to that owner and preserves the all-users decision.");
+
+        latest = newer;
+        Require(LauncherReviewState.TryKeep(newer, Read, OpenState) && LauncherReviewState.IsKept(state, newer) &&
+            !LauncherReviewState.IsKept(state, shown) && !LauncherReviewState.TryKeep(shown, Read, OpenState) &&
+            LauncherReviewState.IsKept(state, newer),
+            "A stale window cannot replace the decision for a newer receipt.");
+
+        state.SetValue("AllUsers", state.GetValue("AllUsers")!, RegistryValueKind.ExpandString);
+        Require(!LauncherReviewState.IsKept(state, newer), "A value of the wrong registry type cannot count as a decision.");
+    }
+    finally
+    {
+        registry.DeleteSubKeyTree(testKey, throwOnMissingSubKey: false);
     }
 }
 

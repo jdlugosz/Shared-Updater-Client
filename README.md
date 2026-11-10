@@ -32,13 +32,15 @@ Select the small **ⓘ** at the top right to show the running Updater Client ver
 
 A due automatic check installs an eligible Updater upgrade first, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. Windows may request elevation for an all-users installation.
 
-## Inspect a Launcher update receipt
+## Review a Launcher update
 
 ```powershell
 & .\src\Updater\bin\Release\net10.0-windows\Updater.exe launcher --recovery
 ```
 
-This offline view shows the previous and current builds recorded by Launcher Setup and checks whether the active executable matches the recorded digest. It works independently of Launcher. Add `--scope user` or `--scope machine` to inspect a single installation. Rollback and pending-review actions are described in the recovery design.
+Open **Launcher Update History and Recovery** from Start, or use the command above. The view works offline and independently of Launcher. It shows the previous and current builds recorded by Setup and checks the active executable against the recorded digest. Add `--scope user` or `--scope machine` to inspect a single installation.
+
+**Keep this version** records a decision for the verified update and the current Windows account, including when Launcher was installed for all users. **Review later** leaves the decision pending. Automatic review and rollback are described in the recovery design.
 
 ## Try a feed connection failure
 
