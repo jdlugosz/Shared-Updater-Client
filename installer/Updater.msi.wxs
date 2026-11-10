@@ -38,17 +38,10 @@
       </Directory>
     </StandardDirectory>
 
-    <StandardDirectory Id="ProgramMenuFolder" />
-
     <DirectoryRef Id="InstallFolder">
-      <!-- The advertised shortcut uses the EXE key path. Keep the existing
-           registry key path and component ID for the discovery registration. -->
+      <!-- Keep the existing executable component identity for upgrades. -->
       <Component Id="UpdaterExecutable" Guid="{46A1602B-8E4C-402C-A7EC-A901B592165F}" Bitness="always64">
-        <File Id="UpdaterExe" Source="$(var.PublishDir)\Updater.exe" KeyPath="yes">
-          <Shortcut Id="OpenLauncherRecovery" Directory="ProgramMenuFolder" Name="Launcher Update History and Recovery"
-                    Description="Review the last Długosz Launcher update" Advertise="yes"
-                    Arguments="launcher --recovery" WorkingDirectory="InstallFolder" />
-        </File>
+        <File Id="UpdaterExe" Source="$(var.PublishDir)\Updater.exe" KeyPath="yes" />
       </Component>
       <Component Id="UpdaterClient" Guid="{455A7C0F-4700-42B2-8A7A-BC49AA4C9AB5}" Bitness="always64">
         <File Source="$(var.PublishDir)\Updater.dll" />

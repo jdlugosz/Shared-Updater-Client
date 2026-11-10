@@ -11,7 +11,7 @@ Setup is a single executable with the MSI embedded. It checks for a compatible x
 
 The standalone MSI is available for direct installation or deployment to machines that already have a compatible runtime. For a fresh install on a machine missing the runtime, it reports the missing prerequisite and directs the user to Setup.
 
-Setup adds **Launcher Update History and Recovery** to the Start menu for the selected scope. The shortcut opens the Updater directly and works when Launcher cannot start.
+Application installers own their Start menu recovery shortcuts. Each link invokes the shared `Updater.exe` with that application's suite and installation scope and uses the application's artwork. An upgrade from Updater 1.0.16 removes the old MSI-owned Launcher shortcut through the normal Windows Installer upgrade.
 
 The installer writes `ExecutablePath` and `Version` to `Software\Długosz\Updater\Client` in the 64-bit view of the matching hive. **All users** creates a machine UUIDv4 as the unnamed `REG_SZ` value at `HKLM\Software\Długosz\Updater` when absent. **Just me** creates a per-user UUIDv4 in HKCU only if both hives lack an ID. Existing IDs, including Nil, survive repair, upgrade, and uninstall. When both IDs are present, all checks use the machine ID.
 
@@ -90,4 +90,4 @@ Pass `-UpdaterSetupSigningCertificate` with the public DER certificate of the ap
 5. On a fresh snapshot, choose All users and use the same registry check with HKLM.
 6. Open a newer Setup over each installed scope. Verify the first page shows the existing scope and the upgrade keeps the executable and discovery registration in that scope.
 7. With a machine ID present and the per-user ID absent, install **Just me** and verify that HKCU still has no default UUID. If an older test left IDs in both hives, verify that a check uses the HKLM ID and the HKCU value survives.
-8. For each scope, open **Launcher Update History and Recovery** from Start. Verify it opens without Launcher and that uninstall removes the shortcut in that scope.
+8. Upgrade from Updater 1.0.16 in each scope. Verify the old flat Launcher recovery shortcut is removed. With a current Launcher installation, verify the shortcut in the **Długosz Launcher** Start menu folder opens recovery independently of Launcher.
