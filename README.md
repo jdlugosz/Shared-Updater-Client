@@ -42,7 +42,7 @@ Open **Launcher Update History and Recovery** from Start, or use the command abo
 
 Choose **Browse packages…** to check the update server for a registered installation, even if it has no usable receipt. If both installations are registered, choose **Just me** or **All users**. Closing the catalog or dismissing a check error returns to refreshed offline recovery information.
 
-**Keep this version** records a decision for the verified update and the current Windows account, including when Launcher was installed for all users. **Review later** leaves the decision pending. The recovery design describes the planned rollback actions.
+**Keep this version** records a decision for the verified update and the current Windows account, including when Launcher was installed for all users, then closes recovery. **Review later** leaves the decision pending. Review shows the installation time in Windows local time. The recovery design describes the planned rollback actions.
 
 **About → Check now** on a registered Launcher installation opens its pending review before checking the feed. Choose **More options** to open the catalog. Dismissing the catalog returns to the pending review for that installation. If you upgrade the Updater Client from the catalog, Setup runs after the Updater exits and the resumed catalog displays the result before returning to review.
 

@@ -1,13 +1,12 @@
 using System.ComponentModel;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Security;
 
 namespace SharedUpdater;
 
 internal static class LauncherRecovery
 {
-    internal enum ReviewAction { NotPending, Finished, MoreOptions }
+    internal enum ReviewAction { NotPending, Finished, MoreOptions, Kept }
 
     internal sealed record Installation(InstallScope Scope, LauncherRegisteredTarget? Target, LauncherUpdateReceipt? Receipt,
         bool? Kept)
@@ -16,7 +15,7 @@ internal static class LauncherRecovery
         internal bool IsPending => Receipt is not null && Kept != true;
     }
 
-    private readonly record struct DialogResult(ReviewAction Action, LauncherRegisteredTarget? BrowseTarget = null);
+    private readonly record struct ReviewDialogResult(ReviewAction Action, LauncherRegisteredTarget? BrowseTarget = null);
 
     internal static LauncherRegisteredTarget? ShowStandalone(InstallScope? scope) =>
         Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine], pendingOnly: false).BrowseTarget;
@@ -47,7 +46,7 @@ internal static class LauncherRecovery
         return matchesPersonal == matchesMachine ? null : matchesPersonal ? personal : machine;
     }
 
-    private static DialogResult Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
+    private static ReviewDialogResult Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
         bool automatic = false)
     {
         string? notice = null;
@@ -74,13 +73,6 @@ internal static class LauncherRecovery
                 Icon = TaskDialogIcon.Information,
                 AllowCancel = true
             };
-            if (justUpdated)
-            {
-                // The review is modal only within the Updater process. It closes
-                // before the catalog or any other installer can open.
-                page.Created += (_, _) => SetWindowPos(page.BoundDialog!.Handle, new IntPtr(-1),
-                    0, 0, 0, 0, NoSize | NoMove | NoActivate);
-            }
             var choices = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
             bool multipleReceipts = installations.Count(installation => installation.Receipt is not null) > 1;
             foreach (var installation in installations)
@@ -115,7 +107,7 @@ internal static class LauncherRecovery
             var close = pending ? new TaskDialogButton("Review &later") : TaskDialogButton.Close;
             page.Buttons.Add(close);
             page.DefaultButton = close;
-            var choice = TaskDialog.ShowDialog(page);
+            var choice = justUpdated ? ShowPostSetupReview(page, close) : TaskDialog.ShowDialog(page);
             if (more is not null && choice == more)
                 return new(ReviewAction.MoreOptions);
             if (browse.TryGetValue(choice, out var targetChoice))
@@ -126,21 +118,83 @@ internal static class LauncherRecovery
             try
             {
                 if (LauncherReviewState.TryKeep(receipt))
-                {
-                    if (pendingOnly)
-                        return new(ReviewAction.Finished);
-                    notice = null;
-                }
-                else
-                {
-                    notice = "The installation changed during review. Verify the information below before choosing again.";
-                }
+                    return new(ReviewAction.Kept);
+                notice = "The installation changed during review. Verify the information below before choosing again.";
             }
             catch (Exception error) when (IsSettingsFailure(error))
             {
                 notice = "Could not save the decision for this Windows account. You can try again or review later.";
             }
         }
+    }
+
+    private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close)
+    {
+        // The topmost dialog is modal within the Updater process. Launcher can
+        // still be used, and the dialog closes before browsing or opening Setup.
+        Font messageFont = SystemFonts.MessageBoxFont ?? Control.DefaultFont;
+        using var form = new Form
+        {
+            Text = page.Caption,
+            StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            AutoScaleMode = AutoScaleMode.Font,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = SystemColors.Window,
+            ForeColor = SystemColors.WindowText,
+            Font = messageFont,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowIcon = false,
+            TopMost = true
+        };
+        using var emphasis = new Font(messageFont, FontStyle.Bold);
+        var layout = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(18)
+        };
+        form.Controls.Add(layout);
+        AddText(page.Heading, emphasis, SystemColors.WindowText);
+        AddText(page.Text, messageFont, SystemColors.WindowText);
+        AddText("Feel free to keep this window open while you evaluate Długosz Launcher.", emphasis,
+            SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(0, 75, 145));
+
+        var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right };
+        layout.Controls.Add(actions);
+        var selection = close;
+        foreach (var choice in page.Buttons)
+        {
+            var button = new Button
+            {
+                Text = choice.Text,
+                AutoSize = true,
+                DialogResult = choice == close ? DialogResult.Cancel : DialogResult.OK
+            };
+            button.Click += (_, _) => selection = choice;
+            actions.Controls.Add(button);
+            if (choice == close)
+            {
+                form.AcceptButton = form.CancelButton = button;
+                form.ActiveControl = button;
+            }
+        }
+        form.ShowDialog();
+        return selection;
+
+        void AddText(string? content, Font font, Color color) => layout.Controls.Add(new Label
+        {
+            Text = content,
+            Font = font,
+            ForeColor = color,
+            AutoSize = true,
+            UseMnemonic = false,
+            MaximumSize = new Size(520, 0),
+            Margin = new Padding(0, 0, 0, 12)
+        });
     }
 
     private static Installation ReadInstallation(InstallScope scope) =>
@@ -173,7 +227,7 @@ internal static class LauncherRecovery
                 ? $"{scopeName}\n{target.Directory}\nRegistered version {target.DisplayVersion}.\nNo matching update receipt was found."
                 : $"{scopeName}\nNo matching update receipt was found.";
 
-        string time = receipt.CommittedUtc.UtcDateTime.ToString("u", CultureInfo.InvariantCulture);
+        string time = receipt.CommittedUtc.ToLocalTime().ToString("G", CultureInfo.CurrentCulture);
         string active = receipt.ActiveState switch
         {
             LauncherActiveState.MatchesReceipt => "Launcher.exe matches the installed version in the receipt.",
@@ -188,17 +242,11 @@ internal static class LauncherRecovery
             null => "Could not read the review decision for this Windows account."
         };
         return $"{scopeName}\n{receipt.Target.Directory}\nSetup recorded {receipt.Previous.Version} → {receipt.Current.Version} " +
-            $"on {time}.\n{active}\n{review}";
+            $"on {time} (local time).\n{active}\n{review}";
     }
 
     private static string ScopeName(InstallScope scope) => scope == InstallScope.User ? "Just me" : "All users";
 
     private static bool IsSettingsFailure(Exception error) =>
         error is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException;
-
-    private const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010;
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 }

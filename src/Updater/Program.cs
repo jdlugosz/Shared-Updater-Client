@@ -9,7 +9,7 @@ internal static class Program
 {
     internal enum UpdatePresentation { None, PackageList, LauncherSetup }
     internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false,
-        LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false);
+        LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false, bool ReviewKept = false);
 
     [STAThread]
     private static int Main(string[] args)
@@ -52,7 +52,7 @@ internal static class Program
         while (show(scope) is { } target)
         {
             var result = browse(target);
-            if (result.UpdaterHandoffAccepted)
+            if (result.UpdaterHandoffAccepted || result.ReviewKept)
                 return result.ExitCode;
         }
         return 0;
@@ -110,8 +110,8 @@ internal static class Program
         if (manual && !resuming && !skipInitialReview && scope is { } initialScope)
         {
             var first = review(initialScope, null, false);
-            if (first == LauncherRecovery.ReviewAction.Finished)
-                return new(0);
+            if (first is LauncherRecovery.ReviewAction.Finished or LauncherRecovery.ReviewAction.Kept)
+                return new(0, ReviewKept: first == LauncherRecovery.ReviewAction.Kept);
             returnToReview = first == LauncherRecovery.ReviewAction.MoreOptions;
         }
 
@@ -138,7 +138,7 @@ internal static class Program
                 action = review(selected, null, false);
             }
             if (action != LauncherRecovery.ReviewAction.MoreOptions)
-                return result;
+                return result with { ReviewKept = action == LauncherRecovery.ReviewAction.Kept };
             manual = true;
             resuming = false;
         }

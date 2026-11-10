@@ -641,8 +641,10 @@ static void CheckRecoveryCatalogFlow()
     const LauncherRecovery.ReviewAction pending = LauncherRecovery.ReviewAction.MoreOptions;
     const LauncherRecovery.ReviewAction done = LauncherRecovery.ReviewAction.Finished;
     const LauncherRecovery.ReviewAction absent = LauncherRecovery.ReviewAction.NotPending;
+    const LauncherRecovery.ReviewAction kept = LauncherRecovery.ReviewAction.Kept;
 
     CheckFlow(false, [done], [], ["review"], 0);
+    CheckFlow(false, [kept], [], ["review"], 0);
     CheckFlow(false, [absent], [new(0)], ["review", "catalog"], 0);
     CheckFlow(false, [pending, pending, done], [new(0), new(0)],
         ["review", "catalog", "review", "catalog", "review"], 0);
@@ -683,6 +685,8 @@ static void CheckRecoveryCatalogFlow()
     CheckFlow(false, [], [new(1)], ["catalog"], 1, skipInitialReview: true);
     CheckFlow(false, [done], [new(0, SetupReview: setup)],
         ["catalog", "User setup review"], 0, skipInitialReview: true);
+    CheckFlow(false, [kept], [new(0, SetupReview: setup)],
+        ["catalog", "User setup review"], 0, skipInitialReview: true);
     CheckFlow(false, [], [new(0, UpdaterHandoffAccepted: true)], ["catalog"], 0, skipInitialReview: true);
 
     static void CheckFlow(bool resuming, LauncherRecovery.ReviewAction[] reviewActions, SharedUpdater.Program.CheckResult[] results,
@@ -703,6 +707,7 @@ static void CheckRecoveryCatalogFlow()
             return checks.Dequeue();
         }, skipInitialReview);
         Require(actual.ExitCode == exitCode && actual.UpdaterHandoffAccepted == results.LastOrDefault().UpdaterHandoffAccepted &&
+            actual.ReviewKept == (reviewActions.LastOrDefault() == kept) &&
             calls.SequenceEqual(expected) && reviews.Count == 0 && checks.Count == 0,
             "Expected recovery flow " + string.Join(" → ", expected) + "; got " + string.Join(" → ", calls));
     }
@@ -734,6 +739,8 @@ static void CheckStandaloneRecoveryCatalog()
             ["offline", "Machine catalog", "offline", "User catalog", "offline"], 0);
         CheckFlow(InstallScope.User, [personal], [new(7, UpdaterHandoffAccepted: true)],
             ["User offline", "User catalog"], 7);
+        CheckFlow(InstallScope.Machine, [machine], [new(0, ReviewKept: true)],
+            ["Machine offline", "Machine catalog"], 0);
     }
     finally
     {
