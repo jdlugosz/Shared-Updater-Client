@@ -67,6 +67,8 @@ When opening authenticated Launcher Setup, the Updater writes a fresh transactio
 
 The catalog offers **Skip build** and **Allow build** for Launcher installers when the selected installation can be identified. Preferences use immutable Launcher build IDs and the Windows account, scope, directory, and registered owner. They apply across tracks and leave manual download and installation available. If the preferences cannot be read, automatic Launcher selection stays quiet and the catalog displays the settings error.
 
+Prerelease Setup retains older executables. Registered Release Setup retains one verified previous executable when its numeric version and SHA-256 agree with the scoped update receipt. It keeps that file during a matching same-byte repair as well. **Keep this version** acknowledges the review. Cleanup of that retained file is a separate planned operation.
+
 ### Remaining recovery work
 
 Record the active and previous successful installation for each exact copy, including its scope, package, immutable build ID, platform artifact, and verified digest. The installer owns this record so it also captures manual and offline installations. Record a transition when setup has committed and the registered active build confirms the result. A download, a canceled setup, or a failed setup leaves the successful history intact.
@@ -75,7 +77,7 @@ Add **Roll back to <version>…** to the review once the installer can verify an
 
 **Roll back** shows the exact previous build. Offer quick revert only when the previous numbered EXE matches its recorded digest and Setup can prove the executable was the only payload change. Compare the installed companion file sets and digests across the transition, including additions and removals, and account for any Setup changes to the profile. Revalidate the retained EXE and companion files before restoring. The quick path can reuse Launcher's executable-only maintenance operation to replace the alias and refresh installation metadata for the same scope, then start Launcher again.
 
-Keep the verified previous numbered EXE while review is pending. Prerelease Setup normally retains older executables. Defer Release cleanup of the previous executable until the user accepts the update. Preserve its exact archived build and artifact identity in history after cleanup. If another file changed, the quick-revert checks fail, or Release cleanup already removed the EXE, use the verified previous package to restore the required files while preserving the user's profile.
+Preserve the exact archived build and artifact identity in history after cleanup. If another file changed, the quick-revert checks fail, or cleanup already removed the EXE, use the verified previous package to restore the required files while preserving the user's profile.
 
 For exact archived restore, record the package, build, platform, archive size and SHA-256, and installed executable and managed payload identity at commit. A version label alone cannot identify those bytes. Match the archived artifact by its recorded identity and authenticate the signed ZIP again. A dedicated restore operation can reuse the current installer transaction to revalidate the target and reconcile the managed files without running profile migration or Startup changes from the archived package. Preserve edited and unowned files. Older receipts can still show history and identify the missing archive evidence.
 
