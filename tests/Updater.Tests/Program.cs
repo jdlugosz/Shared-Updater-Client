@@ -555,6 +555,7 @@ static void CheckRecoveryReview()
         new("1.1.0.24", new string('A', 64)), new("1.1.0.25", new string('B', 64)), target,
         LauncherActiveState.MatchesReceipt);
     var newer = shown with { TransactionId = Guid.NewGuid() };
+    var recommitted = shown with { CommittedUtc = shown.CommittedUtc.AddSeconds(1) };
     var differentHash = shown with { Current = shown.Current with { Sha256 = new string('C', 64) } };
     var differentPath = shown with { Target = target with { Directory = directory + "-other" } };
     var personal = shown with { Target = target with { Scope = InstallScope.User, UserSid = "S-1-5-21-1-2-3-1001" } };
@@ -582,7 +583,7 @@ static void CheckRecoveryReview()
 
         foreach (var invalid in new LauncherUpdateReceipt?[]
         {
-            null, newer, differentHash, differentPath, personal,
+            null, newer, recommitted, differentHash, differentPath, personal,
             shown with { ActiveState = LauncherActiveState.Missing },
             shown with { ActiveState = LauncherActiveState.Mismatch },
             shown with { ActiveState = LauncherActiveState.Unreadable }
@@ -602,7 +603,8 @@ static void CheckRecoveryReview()
             Require(LauncherReviewState.IsKept(reopened, shown) &&
                 LauncherReviewState.IsKept(reopened, shown with { ActiveState = LauncherActiveState.Missing }),
                 "Reopening the review retains the decision and can still report a missing active executable.");
-            Require(!LauncherReviewState.IsKept(reopened, newer) && !LauncherReviewState.IsKept(reopened, differentHash) &&
+            Require(!LauncherReviewState.IsKept(reopened, newer) && !LauncherReviewState.IsKept(reopened, recommitted) &&
+                !LauncherReviewState.IsKept(reopened, differentHash) &&
                 !LauncherReviewState.IsKept(reopened, differentPath) && !LauncherReviewState.IsKept(reopened, personal),
                 "A different transaction, digest, path, or scope stays pending.");
         }

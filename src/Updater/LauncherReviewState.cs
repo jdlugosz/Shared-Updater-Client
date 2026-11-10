@@ -53,7 +53,8 @@ internal static class LauncherReviewState
     private static string ValueName(InstallScope scope) => scope == InstallScope.User ? "JustMe" : "AllUsers";
 
     private static string Token(LauncherUpdateReceipt receipt) =>
-        $"1|{ValueName(receipt.Target.Scope)}|{receipt.TransactionId:N}|{receipt.Current.Sha256}|" +
+        $"2|{ValueName(receipt.Target.Scope)}|{receipt.TransactionId:N}|{receipt.CommittedUtc.UtcTicks}|" +
+        $"{receipt.Previous.Sha256}|{receipt.Current.Sha256}|" +
         $"{receipt.Target.UserSid}|{receipt.Target.Directory}";
 
     private static bool SameToken(string first, string second) =>
