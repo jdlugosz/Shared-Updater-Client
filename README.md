@@ -38,7 +38,7 @@ A due automatic check installs an eligible Updater upgrade first, then checks th
 & .\src\Updater\bin\Release\net10.0-windows\Updater.exe launcher --recovery
 ```
 
-Open **Launcher Update History and Recovery** from Start, or use the command above. The view works offline and independently of Launcher. It shows the previous and current builds recorded by Setup and checks the active executable against the recorded digest. Add `--scope user` or `--scope machine` to inspect a single installation.
+Open **Launcher Update History and Recovery** under **Długosz Launcher** in Start, or use the command above. Launcher Setup creates the shortcut for its installation scope. The view works offline and independently of Launcher. It shows the previous and current builds recorded by Setup and checks the active executable against the recorded digest. Add `--scope user` or `--scope machine` to inspect a single installation.
 
 Choose **Browse packages…** to check the update server for a registered installation, even if it has no usable receipt. If both installations are registered, choose **Just me** or **All users**. Closing the catalog or dismissing a check error returns to refreshed offline recovery information.
 
