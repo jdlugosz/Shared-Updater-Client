@@ -14,6 +14,8 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Atom fixture and optional extensions", () => RunSync(ReadFeed)),
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
+    ("Launcher build skips affect automatic selection only", () => RunSync(() => LauncherSkipTests.ChooseUpgrade(Parse(FeedFixture()).Artifacts.Single()))),
+    ("Launcher build skips persist for the exact registered installation", () => RunSync(() => LauncherSkipTests.CheckState(Parse(FeedFixture()).Artifacts.Single()))),
     ("Automatic Launcher upgrades go straight to Setup when supported", () => RunSync(ChooseUpdatePresentation)),
     ("Beta also follows newer releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
     ("Updater builds use the running version and their own development track", () => RunSync(ChooseUpdaterUpgrade)),

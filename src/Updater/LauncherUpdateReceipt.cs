@@ -32,19 +32,29 @@ internal static class LauncherUpdateReceiptReader
     {
         try
         {
-            var hive = scope == InstallScope.User ? RegistryHive.CurrentUser : RegistryHive.LocalMachine;
-            using var root = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var registration = root.OpenSubKey(RegistrationKey);
-            if (registration is null)
-                return null;
-            using var identity = scope == InstallScope.User ? WindowsIdentity.GetCurrent() : null;
-            var target = ReadRegistration(registration, scope, identity?.User?.Value ?? "");
+            var target = ReadRegisteredTarget(scope);
             return target is null ? null : Read(target);
         }
         catch (Exception error) when (IsReadFailure(error))
         {
             return null;
         }
+    }
+
+    internal static LauncherRegisteredTarget? ReadRegisteredTarget(InstallScope scope)
+    {
+        var hive = scope switch
+        {
+            InstallScope.User => RegistryHive.CurrentUser,
+            InstallScope.Machine => RegistryHive.LocalMachine,
+            _ => throw new ArgumentOutOfRangeException(nameof(scope))
+        };
+        using var root = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+        using var registration = root.OpenSubKey(RegistrationKey);
+        if (registration is null)
+            return null;
+        using var identity = scope == InstallScope.User ? WindowsIdentity.GetCurrent() : null;
+        return ReadRegistration(registration, scope, identity?.User?.Value ?? "");
     }
 
     internal static LauncherRegisteredTarget? ReadRegistration(RegistryKey registration, InstallScope scope, string userSid)

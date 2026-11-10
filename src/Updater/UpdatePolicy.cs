@@ -122,12 +122,15 @@ internal static class UpdatePolicy
         TryReadNumericVersion(artifact.Version, out var offered) &&
         TryReadNumericVersion(installed.Version, out var current) && offered < current;
 
-    internal static Artifact? FindUpgrade(AtomFeed feed, SuiteRegistration? installed, string platform, string? track)
+    internal static Artifact? FindUpgrade(AtomFeed feed, SuiteRegistration? installed, string platform, string? track,
+        IReadOnlySet<string>? skippedLauncherBuilds = null)
     {
         if (installed is null || !TryReadNumericVersion(installed.Version, out var installedVersion))
             return null;
 
         var onPackage = feed.Artifacts.Where(artifact => artifact.Package == installed.Package);
+        if (installed.Package == "launcher" && skippedLauncherBuilds is not null)
+            onPackage = onPackage.Where(artifact => !skippedLauncherBuilds.Contains(artifact.Build));
         var candidate = FindOnTrack(track ?? ReleaseTrack, out var candidateVersion);
         if (track == BetaTrack && FindOnTrack(ReleaseTrack, out var releaseVersion) is { } release &&
             (candidate is null || releaseVersion > candidateVersion))

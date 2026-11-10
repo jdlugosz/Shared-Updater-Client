@@ -159,7 +159,9 @@ internal static class Program
                 return new(0, UpdaterHandoffAccepted: true);
             WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         }
-        var upgrade = UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track);
+        var skips = suite == "launcher" && scope is { } skipScope ? LauncherSkipState.Read(skipScope) : null;
+        var upgrade = skips?.Status == LauncherSkipReadStatus.Unreadable ? null :
+            UpdatePolicy.FindUpgrade(feed, settings.Registration, UpdatePolicy.NativePlatform, settings.Track, skips?.Builds);
         bool pendingReview = !manual && upgrade is not null && suite == "launcher" &&
             scope is { } selectedScope && LauncherRecovery.HasPendingReview(selectedScope);
         bool canOpenSetup = !manual && upgrade is not null && !pendingReview && LauncherInstaller.CanInstall(suite, upgrade) &&
@@ -170,7 +172,7 @@ internal static class Program
         if (presentation == UpdatePresentation.PackageList)
         {
             var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
-                showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice);
+                showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice, skips: skips);
             return new(0, browser.UpdaterHandoffAccepted, browser.SetupReview);
         }
         return new(0);

@@ -53,6 +53,7 @@ internal sealed class PackageBrowser : Form
     private readonly Button information = new() { Text = "Open &information page", AutoSize = true };
     private readonly Button download = new() { Text = "&Download…", AutoSize = true };
     private readonly Button install = new() { Text = "&Install…", AutoSize = true };
+    private readonly Button skipBuild = new() { Text = "S&kip build", AutoSize = true };
     private readonly Button cancel = new() { Text = "&Cancel download", AutoSize = true, Enabled = false };
     private readonly Label status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
     private CancellationTokenSource? transfer;
@@ -61,13 +62,15 @@ internal sealed class PackageBrowser : Form
     private LauncherUpdateReceipt? setupReview;
     private bool setupRunning;
     private bool showUpdaterArtifacts;
+    private LauncherSkipSnapshot? skips;
 
     internal readonly record struct Outcome(bool UpdaterHandoffAccepted, LauncherUpdateReceipt? SetupReview);
 
     internal static Outcome Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
-        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null)
+        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null,
+        LauncherSkipSnapshot? skips = null)
     {
-        using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice);
+        using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice, skips);
         if (anchor is BrowserAnchor about)
             BrowserPlacement.Attach(browser, about);
         browser.Load += (_, _) => browser.FitTitleColumn();
@@ -76,7 +79,8 @@ internal sealed class PackageBrowser : Form
     }
 
     private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
-        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null)
+        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null,
+        LauncherSkipSnapshot? skips = null)
     {
         this.transport = transport;
         this.feed = feed;
@@ -84,6 +88,7 @@ internal sealed class PackageBrowser : Form
         this.applicationScope = applicationScope;
         this.anchor = anchor;
         this.showUpdaterArtifacts = showUpdaterArtifacts;
+        this.skips = skips;
         history = DownloadHistory.Load(out historyReadFailed);
         updaterUpgrade = UpdatePolicy.FindUpdaterUpgrade(feed, runningUpdaterVersion, UpdatePolicy.NativePlatform);
         track = settings.Track;
@@ -152,7 +157,7 @@ internal sealed class PackageBrowser : Form
             WrapContents = true,
             Margin = Padding.Empty
         };
-        actions.Controls.AddRange([information, download, install, cancel]);
+        actions.Controls.AddRange([information, download, install, skipBuild, cancel]);
         var dismiss = new Button { Text = "&Dismiss", AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
         dismiss.Click += (_, _) => Close();
         CancelButton = dismiss;
@@ -178,6 +183,7 @@ internal sealed class PackageBrowser : Form
         information.Click += (_, _) => OpenInformationPage();
         download.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: false);
         install.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: true);
+        skipBuild.Click += (_, _) => ChangeBuildSkip();
         cancel.Click += (_, _) => transfer?.Cancel();
         if (RefreshPackages() is { } initial)
         {
@@ -400,7 +406,8 @@ internal sealed class PackageBrowser : Form
                     ToolTipText = artifact.Title + (markerText.Length == 0 ? "" : $"\r\n{markerText}") +
                         (trackNames.Length == 0 ? "" : $"\r\nTrack {trackNames}") +
                         (saved is null ? "" : $"\r\nSaved {saved.CompletedUtc.LocalDateTime:g}\r\n{saved.Path}") +
-                        (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}")
+                        (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}") +
+                        (IsSkipped(artifact) ? "\r\nSkipped for automatic updates on every track." : "")
                 };
                 if (!SystemInformation.HighContrast && marker is RowMarker.Older or RowMarker.Downloaded)
                     item.ForeColor = SystemColors.GrayText;
@@ -457,7 +464,8 @@ internal sealed class PackageBrowser : Form
 
     private ListViewItem? MarkUpdateChoices()
     {
-        var upgrade = UpdatePolicy.FindUpgrade(feed, registration, UpdatePolicy.NativePlatform, track);
+        var upgrade = skips?.Status == LauncherSkipReadStatus.Unreadable ? null :
+            UpdatePolicy.FindUpgrade(feed, registration, UpdatePolicy.NativePlatform, track, skips?.Builds);
         ListViewItem? applicationChoice = null;
         ListViewItem? updaterChoice = null;
         foreach (ListViewItem item in packages.Items)
@@ -468,8 +476,9 @@ internal sealed class PackageBrowser : Form
             bool updaterUpdate = updaterAvailable && UpdaterSelfInstall.CanStart(artifact);
             bool recommended = applicationUpdate || updaterUpdate;
             item.Font = recommended ? upgradeFont : packages.Font;
-            item.SubItems[4].Text = recommended ? "Recommended" :
-                updaterAvailable ? "Newer version" : MarkerText((RowMarker)item.ImageIndex);
+            string marker = MarkerText((RowMarker)item.ImageIndex);
+            item.SubItems[4].Text = recommended ? "Recommended" : updaterAvailable ? "Newer version" :
+                IsSkipped(artifact) ? (marker.Length == 0 ? "Skipped" : $"{marker} · skipped") : marker;
             if (applicationUpdate)
                 applicationChoice = item;
             if (updaterUpdate)
@@ -479,6 +488,7 @@ internal sealed class PackageBrowser : Form
         if (transfer is null)
         {
             status.Text = packages.Items.Count == 0 ? "No packages are available." :
+                skips?.Status == LauncherSkipReadStatus.Unreadable ? "Couldn’t read which Launcher builds to skip." :
                 chosen is not null ? "Available updates are in bold." :
                 tracks.SelectedIndex < 0 && track?.EndsWith('*') == true ? $"{track} is no longer offered. Choose another track to resume updates." :
                 tracks.SelectedIndex < 0 && tracks.Items.Count > 0 ? "Choose a track to enable automatic application updates." :
@@ -534,12 +544,23 @@ internal sealed class PackageBrowser : Form
 
     private void UpdateButtons()
     {
-        bool ready = transfer is null && SelectedArtifact is not null;
+        var artifact = SelectedArtifact;
+        bool ready = transfer is null && artifact is not null;
         information.Enabled = ready;
         download.Enabled = ready;
-        bool canInstall = SelectedArtifact is { } artifact && CanInstall(artifact);
+        bool canInstall = artifact is not null && CanInstall(artifact);
         install.Visible = canInstall;
         install.Enabled = ready && canInstall;
+        bool canSkip = artifact is not null && CanSkipBuild(artifact);
+        skipBuild.Visible = canSkip;
+        skipBuild.Enabled = ready && canSkip;
+        if (artifact is not null && canSkip)
+        {
+            bool skipped = IsSkipped(artifact);
+            skipBuild.Text = skipped ? "A&llow build" : "S&kip build";
+            toolTip.SetToolTip(skipBuild, skipped ? "Allow automatic updates to this build." :
+                "Skip this build for automatic updates on every track.");
+        }
         cancel.Enabled = transfer is not null && !setupRunning;
         tracks.Enabled = transfer is null && tracks.Items.Count > 0;
         cadence.Enabled = transfer is null;
@@ -547,6 +568,38 @@ internal sealed class PackageBrowser : Form
 
     private bool CanInstall(Artifact artifact) =>
         LauncherInstaller.CanInstall(feed.Suite, artifact) || UpdaterSelfInstall.CanStart(artifact);
+
+    private bool CanSkipBuild(Artifact artifact) => skips is { Status: LauncherSkipReadStatus.Ready, Target: not null } &&
+        artifact is { Package: "launcher", Kind: "installer" } &&
+        (artifact.Platform == UpdatePolicy.NativePlatform || artifact.Platform == "any");
+
+    private bool IsSkipped(Artifact artifact) => artifact.Package == "launcher" && skips?.Builds.Contains(artifact.Build) == true;
+
+    private void ChangeBuildSkip()
+    {
+        if (transfer is not null || SelectedArtifact is not { } artifact || !CanSkipBuild(artifact) || skips?.Target is not { } target)
+            return;
+        bool skip = !IsSkipped(artifact);
+        try
+        {
+            if (!LauncherSkipState.TrySet(target, artifact, skip))
+            {
+                status.Text = "Launcher’s installation changed. Reopen Check now to manage skipped builds.";
+                return;
+            }
+            skips = LauncherSkipState.Read(target.Scope);
+            if (RefreshPackages(artifact) is { } selected)
+                SelectPackage(selected);
+            UpdateButtons();
+            if (skips.Status == LauncherSkipReadStatus.Ready)
+                status.Text = skip ? $"Automatic updates will skip Launcher {artifact.Version}." :
+                    $"Cleared the automatic-update skip for Launcher {artifact.Version}.";
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
+        {
+            status.Text = "Couldn’t save the Launcher build preference.";
+        }
+    }
 
     private void OpenInformationPage()
     {
