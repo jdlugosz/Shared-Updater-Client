@@ -25,7 +25,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Launcher recovery checks the registration scope, directory, and owner", () => RunSync(CheckRecoveryRegistration)),
     ("Launcher recovery validates the installer receipt and active executable", () => RunSync(CheckRecoveryReceipt)),
     ("Launcher recovery keeps only the verified transaction for this Windows account", () => RunSync(CheckRecoveryReview)),
-    ("Manual Launcher review returns from the catalog and yields to Updater Setup", () => RunSync(CheckRecoveryCatalogFlow)),
+    ("Launcher review follows verified Setup, returns from the catalog, and yields to Updater Setup", () => RunSync(CheckRecoveryCatalogFlow)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
@@ -647,19 +647,49 @@ static void CheckRecoveryCatalogFlow()
     CheckFlow(true, [absent], [new(0)], ["resumed catalog", "review"], 0);
     CheckFlow(true, [], [new(0, UpdaterHandoffAccepted: true)], ["resumed catalog"], 0);
 
+    var target = new LauncherRegisteredTarget(InstallScope.User, @"C:\Fixture\Launcher", "S-1-5-21-1-2-3-1001", "1.1.0.26");
+    var setup = new LauncherUpdateReceipt(Guid.NewGuid(), DateTimeOffset.UtcNow,
+        new("1.1.0.24", new string('A', 64)), new("1.1.0.26", new string('B', 64)), target,
+        LauncherActiveState.MatchesReceipt);
+    var attempt = new LauncherInstaller.SetupAttempt(setup.TransactionId, setup.Current.Version, setup.Current.Sha256);
+    Require(LauncherRecovery.FindCommittedSetup(attempt, setup, null) == setup, "Match the committed Setup's actual scope.");
+    Require(LauncherRecovery.FindCommittedSetup(attempt, setup, setup with { Target = target with { Scope = InstallScope.Machine } }) is null,
+        "Two matching registrations do not identify a unique completed installation.");
+    foreach (var different in new[]
+    {
+        setup with { TransactionId = Guid.NewGuid() },
+        setup with { Current = setup.Current with { Version = "1.1.0.27" } },
+        setup with { Current = setup.Current with { Sha256 = new string('C', 64) } },
+        setup with { ActiveState = LauncherActiveState.Missing },
+        setup with { ActiveState = LauncherActiveState.Mismatch }
+    })
+        Require(LauncherRecovery.FindCommittedSetup(attempt, different, null) is null,
+            "A previous receipt, different build, or unverified active file cannot trigger immediate review.");
+
+    CheckFlow(false, [], [new(0)], ["automatic check"], 0, manual: false);
+    CheckFlow(false, [pending, done], [new(0, SetupReview: setup, AutomaticSetup: true), new(0)],
+        ["automatic check", "automatic User setup review", "User catalog", "automatic User setup review"], 0, manual: false);
+    CheckFlow(false, [pending, absent, done], [new(0, SetupReview: setup, AutomaticSetup: true), new(0)],
+        ["automatic check", "automatic User setup review", "User catalog", "automatic User setup review", "review"], 0, manual: false);
+    CheckFlow(false, [absent, done], [new(0, SetupReview: setup)],
+        ["review", "catalog", "User setup review"], 0);
+    CheckFlow(false, [done], [new(0, SetupReview: setup)],
+        ["catalog", "User setup review"], 0, scope: null);
+
     static void CheckFlow(bool resuming, LauncherRecovery.ReviewAction[] reviewActions, SharedUpdater.Program.CheckResult[] results,
-        string[] expected, int exitCode)
+        string[] expected, int exitCode, bool manual = true, InstallScope? scope = InstallScope.Machine)
     {
         var reviews = new Queue<LauncherRecovery.ReviewAction>(reviewActions);
         var checks = new Queue<SharedUpdater.Program.CheckResult>(results);
         var calls = new List<string>();
-        int actual = SharedUpdater.Program.RunLauncherReview(resuming, () =>
+        int actual = SharedUpdater.Program.RunLauncherReview(manual, resuming, scope, (selected, receipt, automatic) =>
         {
-            calls.Add("review");
+            calls.Add(receipt is null ? "review" : $"{(automatic ? "automatic " : "")}{selected} setup review");
             return reviews.Dequeue();
-        }, afterSetup =>
+        }, (browseManually, afterSetup, selected) =>
         {
-            calls.Add(afterSetup ? "resumed catalog" : "catalog");
+            calls.Add(!browseManually ? "automatic check" : afterSetup ? "resumed catalog" :
+                selected == InstallScope.User ? "User catalog" : "catalog");
             return checks.Dequeue();
         });
         Require(actual == exitCode && calls.SequenceEqual(expected) && reviews.Count == 0 && checks.Count == 0,
@@ -916,7 +946,10 @@ static async Task VerifyInstallerArchiveAsync()
 static async Task RejectUnsafeInstallerArchiveAsync()
 {
     const string prefix = "Launcher-R1.1.0.20-windows-x64/";
-    foreach (var entry in new[] { prefix + "../escape.cmd", prefix + "note.txt:stream", prefix + "install.ps1" })
+    foreach (var entry in new[]
+    {
+        prefix + "../escape.cmd", prefix + "note.txt:stream", prefix + "install.ps1", ".launcher-updater-transaction"
+    })
     {
         var payload = InstallerZip("Install.cmd", "Portable.txt", prefix + "Install.ps1", entry);
         using var archive = new MemoryStream(payload);

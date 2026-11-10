@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security;
 
 namespace SharedUpdater;
@@ -7,7 +8,11 @@ internal static class LauncherRecovery
 {
     internal enum ReviewAction { NotPending, Finished, MoreOptions }
 
-    private sealed record Installation(InstallScope Scope, LauncherUpdateReceipt? Receipt, bool? Kept);
+    private sealed record Installation(InstallScope Scope, LauncherUpdateReceipt? Receipt, bool? Kept)
+    {
+        // Protect a receipt until the current account's Keep decision can be confirmed.
+        internal bool IsPending => Receipt is not null && Kept != true;
+    }
 
     internal static int Show(InstallScope? scope)
     {
@@ -15,32 +20,66 @@ internal static class LauncherRecovery
         return 0;
     }
 
-    internal static ReviewAction ShowPending(InstallScope scope) => Show([scope], pendingOnly: true);
+    internal static ReviewAction ShowPending(InstallScope scope, LauncherUpdateReceipt? setupReceipt = null,
+        bool automatic = false) => Show([scope], pendingOnly: true, setupReceipt, automatic);
 
-    internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).Kept == false;
+    internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).IsPending;
 
-    private static ReviewAction Show(InstallScope[] scopes, bool pendingOnly)
+    internal static LauncherUpdateReceipt? FindCommittedSetup(LauncherInstaller.SetupAttempt? attempt) => attempt is null
+        ? null
+        : FindCommittedSetup(attempt, LauncherUpdateReceiptReader.Read(InstallScope.User),
+            LauncherUpdateReceiptReader.Read(InstallScope.Machine));
+
+    internal static LauncherUpdateReceipt? FindCommittedSetup(LauncherInstaller.SetupAttempt attempt,
+        LauncherUpdateReceipt? personal, LauncherUpdateReceipt? machine)
+    {
+        if (attempt.TransactionId == Guid.Empty || !UpdatePolicy.TryReadNumericVersion(attempt.Version, out var version))
+            return null;
+        bool Matches(LauncherUpdateReceipt? receipt) =>
+            receipt is { ActiveState: LauncherActiveState.MatchesReceipt } &&
+            receipt.TransactionId == attempt.TransactionId && receipt.Current.Sha256 == attempt.Sha256 &&
+            UpdatePolicy.TryReadNumericVersion(receipt.Current.Version, out var installed) && installed == version;
+
+        bool matchesPersonal = Matches(personal);
+        bool matchesMachine = Matches(machine);
+        // Setup owns the selected scope. Only one registered copy can prove this commit.
+        return matchesPersonal == matchesMachine ? null : matchesPersonal ? personal : machine;
+    }
+
+    private static ReviewAction Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
+        bool automatic = false)
     {
         string? notice = null;
         while (true)
         {
             Installation[] installations = [.. scopes.Select(ReadInstallation)];
-            bool pending = installations.Any(installation => installation.Kept == false);
-            if (pendingOnly && !pending && notice is null)
+            bool pending = installations.Any(installation => installation.IsPending);
+            bool justUpdated = setupReceipt is not null &&
+                installations.Any(installation => installation.IsPending && installation.Receipt == setupReceipt);
+            if (pendingOnly && (!pending || (setupReceipt is not null && !justUpdated)) && notice is null)
                 return ReviewAction.NotPending;
 
             string text = string.Join("\n\n", installations.Select(Describe));
+            if (justUpdated && automatic)
+                text = $"An automatic check opened Launcher Setup.\n\n{text}";
             if (notice is not null)
                 text = $"{notice}\n\n{text}";
 
             var page = new TaskDialogPage
             {
-                Caption = "Shared Updater",
-                Heading = "Długosz Launcher recovery information",
+                Caption = justUpdated ? "Długosz Launcher" : "Shared Updater",
+                Heading = justUpdated ? "Is the update working?" : "Długosz Launcher recovery information",
                 Text = text,
                 Icon = TaskDialogIcon.Information,
                 AllowCancel = true
             };
+            if (justUpdated)
+            {
+                // The review is modal only within the Updater process. It closes
+                // before the catalog or any other installer can open.
+                page.Created += (_, _) => SetWindowPos(page.BoundDialog!.Handle, new IntPtr(-1),
+                    0, 0, 0, 0, NoSize | NoMove | NoActivate);
+            }
             var choices = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
             bool multipleReceipts = installations.Count(installation => installation.Receipt is not null) > 1;
             foreach (var installation in installations)
@@ -124,4 +163,10 @@ internal static class LauncherRecovery
 
     private static bool IsSettingsFailure(Exception error) =>
         error is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException;
+
+    private const uint NoSize = 0x0001, NoMove = 0x0002, NoActivate = 0x0010;
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 }

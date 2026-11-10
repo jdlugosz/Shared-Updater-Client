@@ -1,15 +1,20 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace SharedUpdater;
 
 internal static class LauncherInstaller
 {
     private const string EntryPoint = "Install.cmd";
+    private const string TransactionMarker = ".launcher-updater-transaction";
     private const int MaximumArchiveBytes = 64 * 1024 * 1024;
     private const int MaximumExpandedBytes = 256 * 1024 * 1024;
     private const int MaximumEntries = 1024;
     private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
+
+    internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256);
 
     internal static bool Supports(string suite, Artifact artifact) =>
         suite == "launcher" && artifact.Package == "launcher" && artifact.Kind == "installer" &&
@@ -38,8 +43,16 @@ internal static class LauncherInstaller
                 await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken).ConfigureAwait(false);
                 await ExtractAsync(archive, artifact, payload.FullName, cancellationToken).ConfigureAwait(false);
             }
+            string versionedExecutable = Path.Combine(payload.FullName, PackageDirectoryName(artifact.Version),
+                $"Launcher-R{artifact.Version}.exe");
+            string? executableHash = null;
+            if (File.Exists(versionedExecutable))
+            {
+                await using var executable = File.OpenRead(versionedExecutable);
+                executableHash = Convert.ToHexString(await SHA256.HashDataAsync(executable, cancellationToken).ConfigureAwait(false));
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            return new PreparedSetup(work, payload);
+            return new PreparedSetup(work, payload, artifact.Version, executableHash);
         }
         catch
         {
@@ -55,10 +68,19 @@ internal static class LauncherInstaller
         catch (UnauthorizedAccessException) { }
     }
 
-    internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload) : IDisposable
+    internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload, string version, string? executableHash) : IDisposable
     {
-        internal async Task RunAsync(IntPtr owner)
+        internal async Task<SetupAttempt?> RunAsync(IntPtr owner)
         {
+            SetupAttempt? attempt = null;
+            if (executableHash is not null)
+            {
+                // Only our private outer staging folder can contain this file.
+                // Older Setup scripts ignore it and still run normally.
+                attempt = new(Guid.NewGuid(), version, executableHash);
+                using var marker = File.Open(Path.Combine(payload.FullName, TransactionMarker), FileMode.CreateNew, FileAccess.Write);
+                marker.Write(Encoding.ASCII.GetBytes(attempt.TransactionId.ToString("N")));
+            }
             var start = new ProcessStartInfo(Path.Combine(payload.FullName, EntryPoint))
             {
                 UseShellExecute = true,
@@ -70,6 +92,7 @@ internal static class LauncherInstaller
             await setup.WaitForExitAsync().ConfigureAwait(false);
             if (setup.ExitCode != 0)
                 throw new UpdateException($"Launcher Setup exited with code {setup.ExitCode}.");
+            return attempt;
         }
 
         public void Dispose() => DeleteWorkDirectory(work);
@@ -91,7 +114,7 @@ internal static class LauncherInstaller
         if (archive.Entries.Count > MaximumEntries)
             throw new InvalidDataException("The Launcher package contains too many entries.");
 
-        string package = $"Launcher-R{artifact.Version}-windows-x64";
+        string package = PackageDirectoryName(artifact.Version);
         string prefix = package + "/";
         var files = new Dictionary<string, (ZipArchiveEntry Entry, bool Directory)>(StringComparer.OrdinalIgnoreCase);
         long remaining = MaximumExpandedBytes;
@@ -137,6 +160,8 @@ internal static class LauncherInstaller
             }
         }
     }
+
+    private static string PackageDirectoryName(string version) => $"Launcher-R{version}-windows-x64";
 
     private static async Task ExtractFileAsync(ZipArchiveEntry entry, string destination, byte[] buffer,
         CancellationToken cancellationToken)

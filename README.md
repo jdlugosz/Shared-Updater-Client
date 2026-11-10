@@ -40,11 +40,13 @@ A due automatic check installs an eligible Updater upgrade first, then checks th
 
 Open **Launcher Update History and Recovery** from Start, or use the command above. The view works offline and independently of Launcher. It shows the previous and current builds recorded by Setup and checks the active executable against the recorded digest. Add `--scope user` or `--scope machine` to inspect a single installation.
 
-**Keep this version** records a decision for the verified update and the current Windows account, including when Launcher was installed for all users. **Review later** leaves the decision pending. Automatic review and rollback are described in the recovery design.
+**Keep this version** records a decision for the verified update and the current Windows account, including when Launcher was installed for all users. **Review later** leaves the decision pending. The recovery design describes the planned rollback actions.
 
 **About → Check now** on a registered Launcher installation opens its pending review before checking the feed. Choose **More options** to open the catalog. Dismissing the catalog returns to the pending review for that installation. If you upgrade the Updater Client from the catalog, Setup runs after the Updater exits and the resumed catalog displays the result before returning to review.
 
 While a decision is pending, automatic checks still fetch the feed and can update the Updater Client. They pause automatic Launcher installation for the copy under review.
+
+When Launcher Setup supports the Updater's transaction marker, a verified upgrade opens **Is the update working?** after Setup closes. The review stays on top while Launcher is available to try. It opens only if the registered installation records that Setup's transaction and its active executable matches the verified package. Older Setup packages can still leave a receipt for later review.
 
 ## Try a feed connection failure
 

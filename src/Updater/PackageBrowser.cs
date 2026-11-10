@@ -58,10 +58,13 @@ internal sealed class PackageBrowser : Form
     private CancellationTokenSource? transfer;
     private bool closeAfterTransfer;
     private bool updaterHandoffAccepted;
+    private LauncherUpdateReceipt? setupReview;
     private bool setupRunning;
     private bool showUpdaterArtifacts;
 
-    internal static bool Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
+    internal readonly record struct Outcome(bool UpdaterHandoffAccepted, LauncherUpdateReceipt? SetupReview);
+
+    internal static Outcome Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null)
     {
         using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice);
@@ -69,7 +72,7 @@ internal sealed class PackageBrowser : Form
             BrowserPlacement.Attach(browser, about);
         browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
-        return browser.updaterHandoffAccepted;
+        return new(browser.updaterHandoffAccepted, browser.setupReview);
     }
 
     private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
@@ -671,7 +674,10 @@ internal sealed class PackageBrowser : Form
         setupRunning = true;
         UpdateButtons();
         status.Text = "Follow Launcher Setup to install the update.";
-        await setup.RunAsync(Handle);
+        var attempt = await setup.RunAsync(Handle);
+        setupReview = await Task.Run(() => LauncherRecovery.FindCommittedSetup(attempt));
+        if (setupReview is not null)
+            closeAfterTransfer = true;
         status.Text = "Launcher Setup closed.";
     }
 

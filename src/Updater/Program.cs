@@ -8,7 +8,8 @@ namespace SharedUpdater;
 internal static class Program
 {
     internal enum UpdatePresentation { None, PackageList, LauncherSetup }
-    internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false);
+    internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false,
+        LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false);
 
     [STAThread]
     private static int Main(string[] args)
@@ -55,32 +56,55 @@ internal static class Program
             return 0;
         }
 
-        if (manual && suite == "launcher" && scope is { } selectedScope)
-            return RunLauncherReview(resuming, () => LauncherRecovery.ShowPending(selectedScope),
-                afterSetup => Check(suite, manual, scope, anchor, afterSetup, afterSetup ? resumeNotice : null));
+        if (suite == "launcher")
+            return RunLauncherReview(manual, resuming, scope, LauncherRecovery.ShowPending,
+                (browseManually, afterSetup, selectedScope) =>
+                    Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null));
 
         return Check(suite, manual, scope, anchor, resuming, resumeNotice).ExitCode;
     }
 
-    internal static int RunLauncherReview(bool resuming, Func<LauncherRecovery.ReviewAction> review,
-        Func<bool, CheckResult> check)
+    internal static int RunLauncherReview(bool manual, bool resuming, InstallScope? scope,
+        Func<InstallScope, LauncherUpdateReceipt?, bool, LauncherRecovery.ReviewAction> review,
+        Func<bool, bool, InstallScope?, CheckResult> check)
     {
-        if (!resuming)
+        // A resumed manual self-update restores its catalog and Setup notice first.
+        bool returnToReview = manual && resuming;
+        LauncherUpdateReceipt? setupReceipt = null;
+        bool automaticSetup = false;
+        if (manual && !resuming && scope is { } initialScope)
         {
-            var first = review();
-            if (first == LauncherRecovery.ReviewAction.NotPending)
-                return check(false).ExitCode;
+            var first = review(initialScope, null, false);
             if (first == LauncherRecovery.ReviewAction.Finished)
                 return 0;
+            returnToReview = first == LauncherRecovery.ReviewAction.MoreOptions;
         }
 
-        // A resumed self-update first restores the browser and its Setup notice.
-        // Return to review only after the catalog window has closed normally.
         while (true)
         {
-            var result = check(resuming);
-            if (result.UpdaterHandoffAccepted || review() != LauncherRecovery.ReviewAction.MoreOptions)
+            var result = check(manual, resuming, scope);
+            if (result.UpdaterHandoffAccepted)
                 return result.ExitCode;
+            if (result.SetupReview is { } committed)
+            {
+                scope = committed.Target.Scope;
+                setupReceipt = committed;
+                automaticSetup = result.AutomaticSetup;
+                returnToReview = true;
+            }
+            if (!returnToReview || scope is not { } selected)
+                return result.ExitCode;
+            var action = review(selected, setupReceipt, automaticSetup);
+            if (action == LauncherRecovery.ReviewAction.NotPending && setupReceipt is not null && result.SetupReview is null)
+            {
+                // The installation may have changed while the catalog was open.
+                setupReceipt = null;
+                automaticSetup = false;
+                action = review(selected, null, false);
+            }
+            if (action != LauncherRecovery.ReviewAction.MoreOptions)
+                return result.ExitCode;
+            manual = true;
             resuming = false;
         }
     }
@@ -142,11 +166,14 @@ internal static class Program
             WindowsSettings.CanOpenLauncherSetupAutomatically(scope);
         var presentation = ChooseUpdatePresentation(manual, upgrade, canOpenSetup, pendingReview);
         if (presentation == UpdatePresentation.LauncherSetup)
-            return new(OpenLauncherSetup(transport, upgrade!));
-        bool handoff = presentation == UpdatePresentation.PackageList &&
-            PackageBrowser.Show(feed, transport, settings, anchor, scope,
+            return OpenLauncherSetup(transport, upgrade!);
+        if (presentation == UpdatePresentation.PackageList)
+        {
+            var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
                 showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice);
-        return new(0, handoff);
+            return new(0, browser.UpdaterHandoffAccepted, browser.SetupReview);
+        }
+        return new(0);
     }
 
     internal static UpdatePresentation ChooseUpdatePresentation(bool manual, Artifact? upgrade, bool canOpenSetup,
@@ -159,19 +186,19 @@ internal static class Program
         return canOpenSetup ? UpdatePresentation.LauncherSetup : UpdatePresentation.PackageList;
     }
 
-    private static int OpenLauncherSetup(UpdateTransport transport, Artifact upgrade)
+    private static CheckResult OpenLauncherSetup(UpdateTransport transport, Artifact upgrade)
     {
         try
         {
             using var setup = LauncherInstaller.PrepareAsync(transport, upgrade, CancellationToken.None)
                 .GetAwaiter().GetResult();
             // Start the interactive installer on the Updater's STA thread.
-            setup.RunAsync(IntPtr.Zero).GetAwaiter().GetResult();
-            return 0;
+            var attempt = setup.RunAsync(IntPtr.Zero).GetAwaiter().GetResult();
+            return new(0, SetupReview: LauncherRecovery.FindCommittedSetup(attempt), AutomaticSetup: true);
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223)
         {
-            return 0;
+            return new(0);
         }
         catch (Exception error) when (error is UpdateException or InvalidDataException or Win32Exception or
             IOException or UnauthorizedAccessException or CryptographicException)
@@ -186,7 +213,7 @@ internal static class Program
             };
             ShowError($"Could not open Launcher Setup automatically.\n\n{detail}\n\n" +
                 "Open Launcher’s About window and choose Check now to try again.");
-            return 1;
+            return new(1);
         }
     }
 
