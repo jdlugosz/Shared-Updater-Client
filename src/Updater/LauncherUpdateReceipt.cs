@@ -120,9 +120,33 @@ internal static class LauncherUpdateReceiptReader
                 return null;
 
             return new LauncherUpdateReceipt(transaction, committedUtc, previous, current, target with { Directory = directory },
-                InspectActive(Path.Combine(directory, ActiveName), current.Sha256));
+                InspectExecutable(Path.Combine(directory, ActiveName), current.Sha256));
         }
         catch (Exception error) when (IsReadFailure(error) || error is JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal static string? FindArtworkExecutable(LauncherRegisteredTarget target, LauncherReceiptBuild? retained = null)
+    {
+        if (!TryNormalizeDirectory(target.Directory, out string directory))
+            return null;
+        try
+        {
+            if (!IsRegularDirectoryChain(directory))
+                return null;
+            if (retained is not null)
+            {
+                if (!TryReadVersion(retained.Version, out _))
+                    return null;
+                string versioned = Path.Combine(directory, $"Launcher-R{retained.Version}.exe");
+                return InspectExecutable(versioned, retained.Sha256) == LauncherActiveState.MatchesReceipt ? versioned : null;
+            }
+            string active = Path.Combine(directory, ActiveName);
+            return IsRegularFile(active) ? active : null;
+        }
+        catch (Exception error) when (IsReadFailure(error))
         {
             return null;
         }
@@ -147,7 +171,7 @@ internal static class LauncherUpdateReceiptReader
             hashes.GetValueOrDefault(versioned) == current.Sha256;
     }
 
-    private static LauncherActiveState InspectActive(string path, string expectedHash)
+    private static LauncherActiveState InspectExecutable(string path, string expectedHash)
     {
         try
         {

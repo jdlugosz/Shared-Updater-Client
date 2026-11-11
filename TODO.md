@@ -7,13 +7,14 @@
 - [x] Verify the Win10 **All users** upgrade and Apps & features uninstall with the revised Setup. Both common Start shortcuts opened, recovery worked with Launcher closed, and uninstall removed the owned shortcuts and registration while preserving the profile.
 - [x] Verify on Win10 that **More options** returns to the same post-update review after browsing and **Review later** leaves the decision pending.
 - [x] Keep **Is the update working?** visible after an automatic update while another window has focus. Verified the fix in a Win10 1.1.0.27 to 1.1.0.33 upgrade with PowerShell retaining keyboard focus. Updater Client commit `351a191`.
-- [ ] Package the revised Launcher Setup and Updater Client foreground fix in numbered development builds and verify both through the Updater catalog.
+- [ ] Package the revised Launcher Setup and Updater Client review changes in numbered development builds and verify both through the Updater catalog.
 
 ## Recovery and maintenance
 
 - [x] Open **Launcher Update History and Recovery** when Launcher cannot start. **Browse packages…** lets the user choose and install an older verified package through normal Setup. See [recovery flow](DESIGN.md#recovery-flow).
 - [x] Retain older prerelease executables and the verified previous Release executable during registered updates, including a same-byte Release repair. **Keep this version** records acceptance. Launcher commit `639b298`.
 - [x] Provide scoped installer commands for executable-only rollback, profile-preserving repair from an extracted package, and uninstall.
+- [x] Label the About action **Review pending** while a decision is outstanding, remind once a day while Launcher runs, and use the Launcher recovery artwork on both review windows. See [recovery flow](DESIGN.md#recovery-flow).
 - [ ] Add **Roll back…** with the target version to post-update review and standalone recovery. Offer quick revert only when the retained executable matches its receipt and Setup can prove that only the executable changed. Recheck the companion files before switching the alias.
 - [ ] Record the exact signed archive identity and managed-file evidence. Restore from that verified archive when quick revert is unavailable, preserve the profile and user edits, and recover cleanly from interruption. Skip the rejected build after confirming successful rollback. See [remaining recovery work](DESIGN.md#remaining-recovery-work).
 - [ ] Add scoped cleanup of the retained Release executable after acceptance, once the exact archive can be recovered from history.

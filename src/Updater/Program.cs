@@ -8,6 +8,7 @@ namespace SharedUpdater;
 internal static class Program
 {
     internal enum UpdatePresentation { None, PackageList, ProductSetup }
+    internal enum LauncherReviewCommand { None, Status, Reminder }
     internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false,
         LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false, bool ReviewKept = false);
 
@@ -16,11 +17,17 @@ internal static class Program
     {
         if (args.FirstOrDefault() == UpdaterSelfInstall.WorkerArgument)
             return UpdaterSelfInstall.RunWorker(args);
+        bool valid = TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor, out var resuming,
+            out var recovery, out var reviewCommand);
+        if (valid && reviewCommand == LauncherReviewCommand.Status && scope is { } statusScope)
+            return ReadReviewStatus(statusScope);
+        if (!valid && args.Any(argument => argument is "--review-status" or "--review-reminder"))
+            return 2;
+
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        if (!TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor, out var resuming,
-                out var recovery))
+        if (!valid)
         {
             if (!resuming)
                 MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]\n" +
@@ -38,11 +45,28 @@ internal static class Program
             if (resuming)
                 UpdaterSelfInstall.CleanAfterResume();
             string? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
-            return Run(suite, manual, scope, anchor, resuming, resumeNotice).ExitCode;
+            return Run(suite, manual, scope, anchor, resuming, resumeNotice,
+                reminderOnly: reviewCommand == LauncherReviewCommand.Reminder).ExitCode;
         }
         catch (Exception ex) when (IsSettingsFailure(ex))
         {
             return ReportSettingsFailure(manual);
+        }
+    }
+
+    // Native callers use this read-only probe to label the About button.
+    // Keep this protocol silent, including when settings cannot be read.
+    private static int ReadReviewStatus(InstallScope scope)
+    {
+        try
+        {
+            var target = LauncherUpdateReceiptReader.ReadRegisteredTarget(scope);
+            var receipt = target is null ? null : LauncherUpdateReceiptReader.Read(target);
+            return receipt is not null && !LauncherReviewState.IsKept(receipt) ? 3 : 0;
+        }
+        catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception or ArgumentException or NotSupportedException)
+        {
+            return 2;
         }
     }
 
@@ -72,7 +96,7 @@ internal static class Program
     }
 
     private static CheckResult Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming,
-        string? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null)
+        string? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false)
     {
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
@@ -91,28 +115,39 @@ internal static class Program
         }
 
         if (suite == "launcher")
+        {
+            bool automaticReminder = !manual && !resuming && scope is { } selected &&
+                LauncherReviewState.ObserveReminder(selected, DateTimeOffset.UtcNow);
             return RunLauncherReview(manual, resuming, scope, LauncherRecovery.ShowPending,
                 (browseManually, afterSetup, selectedScope) =>
                     Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null),
-                skipInitialReview: recoveryTarget is not null);
+                skipInitialReview: recoveryTarget is not null, automaticReminder: automaticReminder, reminderOnly: reminderOnly);
+        }
 
         return Check(suite, manual, scope, anchor, resuming, resumeNotice);
     }
 
     internal static CheckResult RunLauncherReview(bool manual, bool resuming, InstallScope? scope,
         Func<InstallScope, LauncherUpdateReceipt?, bool, LauncherRecovery.ReviewAction> review,
-        Func<bool, bool, InstallScope?, CheckResult> check, bool skipInitialReview = false)
+        Func<bool, bool, InstallScope?, CheckResult> check, bool skipInitialReview = false,
+        bool automaticReminder = false, bool reminderOnly = false)
     {
+        if (reminderOnly && !automaticReminder)
+            return new(0);
         // A resumed manual self-update restores its catalog and Setup notice first.
         bool returnToReview = manual && resuming;
         LauncherUpdateReceipt? setupReceipt = null;
-        bool automaticSetup = false;
-        if (manual && !resuming && !skipInitialReview && scope is { } initialScope)
+        bool automaticReview = automaticReminder;
+        if ((automaticReminder || (manual && !resuming && !skipInitialReview)) && scope is { } initialScope)
         {
-            var first = review(initialScope, null, false);
+            var first = review(initialScope, null, automaticReminder);
             if (first is LauncherRecovery.ReviewAction.Finished or LauncherRecovery.ReviewAction.Kept)
                 return new(0, ReviewKept: first == LauncherRecovery.ReviewAction.Kept);
             returnToReview = first == LauncherRecovery.ReviewAction.MoreOptions;
+            if (returnToReview)
+                manual = true;
+            else if (reminderOnly)
+                return new(0);
         }
 
         while (true)
@@ -124,17 +159,17 @@ internal static class Program
             {
                 scope = committed.Target.Scope;
                 setupReceipt = committed;
-                automaticSetup = result.AutomaticSetup;
+                automaticReview = result.AutomaticSetup;
                 returnToReview = true;
             }
             if (!returnToReview || scope is not { } selected)
                 return result;
-            var action = review(selected, setupReceipt, automaticSetup);
+            var action = review(selected, setupReceipt, automaticReview);
             if (action == LauncherRecovery.ReviewAction.NotPending && setupReceipt is not null && result.SetupReview is null)
             {
                 // The installation may have changed while the catalog was open.
                 setupReceipt = null;
-                automaticSetup = false;
+                automaticReview = false;
                 action = review(selected, null, false);
             }
             if (action != LauncherRecovery.ReviewAction.MoreOptions)
@@ -277,12 +312,18 @@ internal static class Program
         TryReadArguments(args, out suite, out manual, out scope, out anchor, out resuming, out var recovery) && !recovery;
 
     internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
-        out BrowserAnchor? anchor, out bool resuming, out bool recovery)
+        out BrowserAnchor? anchor, out bool resuming, out bool recovery) =>
+        TryReadArguments(args, out suite, out manual, out scope, out anchor, out resuming, out recovery, out var reviewCommand) &&
+        reviewCommand == LauncherReviewCommand.None;
+
+    internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
+        out BrowserAnchor? anchor, out bool resuming, out bool recovery, out LauncherReviewCommand reviewCommand)
     {
         string? mode = args.FirstOrDefault();
         resuming = mode is UpdaterSelfInstall.ResumeArgument or UpdaterSelfInstall.ResumeManualArgument;
         manual = mode == UpdaterSelfInstall.ResumeManualArgument;
         recovery = false;
+        reviewCommand = LauncherReviewCommand.None;
         if (resuming)
             args = args[1..];
         suite = args.Length == 0 ? "" : args[0].ToLowerInvariant();
@@ -294,13 +335,18 @@ internal static class Program
 
         for (var index = 1; index < args.Length; index++)
         {
-            if (args[index] == "--check" && !manual && !resuming && !recovery)
+            if (args[index] == "--check" && !manual && !resuming && !recovery && reviewCommand == LauncherReviewCommand.None)
             {
                 manual = true;
             }
-            else if (args[index] == "--recovery" && !manual && !resuming && !recovery)
+            else if (args[index] == "--recovery" && !manual && !resuming && !recovery && reviewCommand == LauncherReviewCommand.None)
             {
                 recovery = true;
+            }
+            else if (args[index] is "--review-status" or "--review-reminder" && !manual && !resuming && !recovery &&
+                reviewCommand == LauncherReviewCommand.None)
+            {
+                reviewCommand = args[index] == "--review-status" ? LauncherReviewCommand.Status : LauncherReviewCommand.Reminder;
             }
             else if (args[index] == "--scope" && scope is null && index + 1 < args.Length)
             {
@@ -329,6 +375,8 @@ internal static class Program
             }
         }
 
+        if (reviewCommand != LauncherReviewCommand.None)
+            return suite == "launcher" && scope is not null && anchor is null;
         return recovery ? suite == "launcher" && anchor is null : anchor is null || manual;
     }
 

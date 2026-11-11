@@ -1,10 +1,14 @@
+using System.Globalization;
+using System.Security;
 using Microsoft.Win32;
 
 namespace SharedUpdater;
 
 internal static class LauncherReviewState
 {
-    private const string ReviewKey = @"Software\Długosz\Updater\launcher\Review";
+    private const string LauncherKey = @"Software\Długosz\Updater\launcher";
+    private const string ReviewKey = LauncherKey + @"\Review";
+    private static readonly TimeSpan ReminderInterval = TimeSpan.FromDays(1);
 
     internal static bool IsKept(LauncherUpdateReceipt receipt)
     {
@@ -28,11 +32,25 @@ internal static class LauncherReviewState
         if (gate is null)
             throw new IOException("Another Launcher recovery window is saving its decision.");
 
-        return TryKeep(expected, LauncherUpdateReceiptReader.Read, () =>
+        bool kept = TryKeep(expected, LauncherUpdateReceiptReader.Read, () =>
         {
             using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
             return user.CreateSubKey(ReviewKey);
         });
+        if (kept)
+        {
+            try
+            {
+                using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+                using var state = user.OpenSubKey(LauncherKey, writable: true);
+                state?.DeleteValue(ReminderName(expected.Target.Scope), throwOnMissingValue: false);
+            }
+            catch (Exception error) when (IsReminderStateFailure(error))
+            {
+                // The acknowledgement is already saved.
+            }
+        }
+        return kept;
     }
 
     internal static bool TryKeep(LauncherUpdateReceipt expected, Func<InstallScope, LauncherUpdateReceipt?> readReceipt,
@@ -49,6 +67,86 @@ internal static class LauncherReviewState
         state.SetValue(ValueName(current.Target.Scope), Token(current), RegistryValueKind.String);
         return true;
     }
+
+    internal static bool ObserveReminder(InstallScope scope, DateTimeOffset now)
+    {
+        try
+        {
+            using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+            if (gate is null)
+                return false;
+            var installation = LauncherRecovery.ReadInstallation(scope);
+            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+            string name = ReminderName(scope);
+            if (!installation.IsPending || installation.Receipt is not { } receipt)
+            {
+                using var state = user.OpenSubKey(LauncherKey, writable: true);
+                state?.DeleteValue(name, throwOnMissingValue: false);
+                return false;
+            }
+            using var launcher = user.CreateSubKey(LauncherKey);
+            string? saved = ReadReminder(launcher, name);
+            long deadline = NextReminderFileTime(receipt, saved, now);
+            string value = ReminderValue(receipt, deadline);
+            if (!string.Equals(saved, value, StringComparison.Ordinal))
+                launcher.SetValue(name, value, RegistryValueKind.String);
+            return deadline <= now.ToFileTime();
+        }
+        catch (Exception error) when (IsReminderStateFailure(error))
+        {
+            // Reminder state is advisory. An unreadable value need not stop a catalog check.
+            return false;
+        }
+    }
+
+    internal static void DeferReminder(LauncherUpdateReceipt expected)
+    {
+        try
+        {
+            using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+            if (gate is null)
+                return;
+            var current = LauncherRecovery.ReadInstallation(expected.Target.Scope);
+            if (!current.IsPending || current.Receipt is not { } receipt || !SameToken(Token(receipt), Token(expected)))
+                return;
+            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+            using var launcher = user.CreateSubKey(LauncherKey);
+            launcher.SetValue(ReminderName(receipt.Target.Scope),
+                ReminderValue(receipt, DateTimeOffset.UtcNow.Add(ReminderInterval).ToFileTime()), RegistryValueKind.String);
+        }
+        catch (Exception error) when (IsReminderStateFailure(error))
+        {
+            // A reminder write failure leaves the review available.
+        }
+    }
+
+    internal static long NextReminderFileTime(LauncherUpdateReceipt receipt, string? saved, DateTimeOffset now)
+    {
+        int separator = saved?.IndexOf('|') ?? -1;
+        if (separator > 0 && long.TryParse(saved.AsSpan(0, separator), NumberStyles.None,
+                CultureInfo.InvariantCulture, out long deadline) &&
+            deadline > 0 && deadline <= now.Add(ReminderInterval).ToFileTime() &&
+            SameToken(saved![(separator + 1)..], Token(receipt)))
+            return deadline;
+
+        // A legacy receipt can be reminded a day after commit. A clock moved
+        // backwards or a receipt with a future timestamp can be reviewed now.
+        if (receipt.CommittedUtc <= now && now - receipt.CommittedUtc < ReminderInterval)
+            return receipt.CommittedUtc.Add(ReminderInterval).ToFileTime();
+        return now.ToFileTime();
+    }
+
+    internal static string ReminderValue(LauncherUpdateReceipt receipt, long deadline) =>
+        $"{deadline.ToString(CultureInfo.InvariantCulture)}|{Token(receipt)}";
+
+    private static string? ReadReminder(RegistryKey state, string name) =>
+        state.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string value &&
+        state.GetValueKind(name) == RegistryValueKind.String ? value : null;
+
+    private static string ReminderName(InstallScope scope) => $"ReviewReminder.{ValueName(scope)}";
+
+    private static bool IsReminderStateFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException;
 
     private static string ValueName(InstallScope scope) => scope == InstallScope.User ? "JustMe" : "AllUsers";
 

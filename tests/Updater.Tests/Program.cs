@@ -24,9 +24,11 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Durable tracks are remembered and ephemeral tracks are only shown while offered", () => RunSync(CollectTracks)),
     ("Only manual checks can supply a browser anchor", () => RunSync(CheckArguments)),
     ("Recovery is an independent, optionally scoped Launcher command", () => RunSync(CheckRecoveryArguments)),
+    ("Review status and reminder commands require an explicit Launcher scope", () => RunSync(CheckReviewArguments)),
     ("Launcher recovery checks the registration scope, directory, and owner", () => RunSync(CheckRecoveryRegistration)),
     ("Launcher recovery validates the installer receipt and active executable", () => RunSync(CheckRecoveryReceipt)),
     ("Launcher recovery keeps only the verified transaction for this Windows account", () => RunSync(CheckRecoveryReview)),
+    ("Review reminders follow the exact receipt and use a 24-hour deadline", () => RunSync(CheckReviewReminder)),
     ("Launcher review follows verified Setup, returns from the catalog, and yields to Updater Setup", () => RunSync(CheckRecoveryCatalogFlow)),
     ("Standalone Launcher recovery browses only by request and reopens offline diagnostics", () => RunSync(CheckStandaloneRecoveryCatalog)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
@@ -407,6 +409,32 @@ static void CheckRecoveryArguments()
             "Recovery must be a separate Launcher invocation.");
 }
 
+static void CheckReviewArguments()
+{
+    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--review-status", "--scope", "machine"],
+        out var suite, out var manual, out var scope, out var anchor, out var resuming, out var recovery, out var command) &&
+        suite == "launcher" && !manual && !resuming && !recovery && scope == InstallScope.Machine && anchor is null &&
+        command == SharedUpdater.Program.LauncherReviewCommand.Status, "Review status is a separate, scoped Launcher invocation.");
+    Require(SharedUpdater.Program.TryReadArguments(["launcher", "--scope", "user", "--review-reminder"],
+        out _, out manual, out scope, out anchor, out resuming, out recovery, out command) && !manual && !resuming &&
+        !recovery && scope == InstallScope.User && anchor is null && command == SharedUpdater.Program.LauncherReviewCommand.Reminder,
+        "A reminder can target the per-user installation.");
+
+    foreach (var args in new string[][]
+    {
+        ["windowrecall", "--review-status", "--scope", "machine"],
+        ["launcher", "--review-status"],
+        ["launcher", "--review-reminder", "--scope", "invalid"],
+        ["launcher", "--review-status", "--scope", "user", "--anchor", "123", "456"],
+        ["launcher", "--review-reminder", "--scope", "user", "--check"],
+        ["launcher", "--review-status", "--review-reminder", "--scope", "user"],
+        ["launcher", "--recovery", "--review-status", "--scope", "user"],
+        [UpdaterSelfInstall.ResumeArgument, "launcher", "--review-reminder", "--scope", "user"]
+    })
+        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _, out _, out _),
+            "Review status and reminder cannot be mixed with other invocation modes.");
+}
+
 static void CheckRecoveryRegistration()
 {
     const string sid = "S-1-5-21-1-2-3-1001";
@@ -676,6 +704,14 @@ static void CheckRecoveryCatalogFlow()
             "A previous receipt, different build, or unverified active file cannot trigger immediate review.");
 
     CheckFlow(false, [], [new(0)], ["automatic check"], 0, manual: false);
+    CheckFlow(false, [], [], [], 0, manual: false, reminderOnly: true);
+    CheckFlow(false, [done], [], ["automatic reminder"], 0, manual: false, automaticReminder: true);
+    CheckFlow(false, [kept], [], ["automatic reminder"], 0, manual: false, automaticReminder: true, reminderOnly: true);
+    CheckFlow(false, [absent], [], ["automatic reminder"], 0, manual: false, automaticReminder: true, reminderOnly: true);
+    CheckFlow(false, [absent], [new(0)], ["automatic reminder", "automatic check"], 0,
+        manual: false, automaticReminder: true);
+    CheckFlow(false, [pending, done], [new(0)], ["automatic reminder", "catalog", "automatic reminder"], 0,
+        manual: false, automaticReminder: true, reminderOnly: true);
     CheckFlow(false, [pending, done], [new(0, SetupReview: setup, AutomaticSetup: true), new(0)],
         ["automatic check", "automatic User setup review", "User catalog", "automatic User setup review"], 0, manual: false);
     CheckFlow(false, [pending, absent, done], [new(0, SetupReview: setup, AutomaticSetup: true), new(0)],
@@ -693,26 +729,56 @@ static void CheckRecoveryCatalogFlow()
 
     static void CheckFlow(bool resuming, LauncherRecovery.ReviewAction[] reviewActions, SharedUpdater.Program.CheckResult[] results,
         string[] expected, int exitCode, bool manual = true, InstallScope? scope = InstallScope.Machine,
-        bool skipInitialReview = false)
+        bool skipInitialReview = false, bool automaticReminder = false, bool reminderOnly = false)
     {
         var reviews = new Queue<LauncherRecovery.ReviewAction>(reviewActions);
         var checks = new Queue<SharedUpdater.Program.CheckResult>(results);
         var calls = new List<string>();
         var actual = SharedUpdater.Program.RunLauncherReview(manual, resuming, scope, (selected, receipt, automatic) =>
         {
-            calls.Add(receipt is null ? "review" : $"{(automatic ? "automatic " : "")}{selected} setup review");
+            calls.Add(receipt is null ? (automatic ? "automatic reminder" : "review") :
+                $"{(automatic ? "automatic " : "")}{selected} setup review");
             return reviews.Dequeue();
         }, (browseManually, afterSetup, selected) =>
         {
             calls.Add(!browseManually ? "automatic check" : afterSetup ? "resumed catalog" :
                 selected == InstallScope.User ? "User catalog" : "catalog");
             return checks.Dequeue();
-        }, skipInitialReview);
+        }, skipInitialReview, automaticReminder, reminderOnly);
         Require(actual.ExitCode == exitCode && actual.UpdaterHandoffAccepted == results.LastOrDefault().UpdaterHandoffAccepted &&
             actual.ReviewKept == (reviewActions.LastOrDefault() == kept) &&
             calls.SequenceEqual(expected) && reviews.Count == 0 && checks.Count == 0,
             "Expected recovery flow " + string.Join(" → ", expected) + "; got " + string.Join(" → ", calls));
     }
+}
+
+static void CheckReviewReminder()
+{
+    var now = new DateTimeOffset(2026, 11, 11, 14, 0, 0, TimeSpan.Zero);
+    var target = new LauncherRegisteredTarget(InstallScope.Machine, @"C:\Fixture\Launcher", "", "1.1.0.26");
+    var receipt = new LauncherUpdateReceipt(Guid.NewGuid(), now.AddHours(-23.5),
+        new("1.1.0.24", new string('A', 64)), new("1.1.0.26", new string('B', 64)), target,
+        LauncherActiveState.MatchesReceipt);
+    long first = now.AddMinutes(30).ToFileTime();
+    Require(LauncherReviewState.NextReminderFileTime(receipt, null, now) == first,
+        "An existing receipt gets its first reminder one day after commit.");
+    Require(LauncherReviewState.NextReminderFileTime(receipt, null, now.AddHours(1)) == now.AddHours(1).ToFileTime(),
+        "An older unreviewed receipt can be reminded immediately.");
+
+    long tomorrow = now.AddDays(1).ToFileTime();
+    string shown = LauncherReviewState.ReminderValue(receipt, tomorrow);
+    Require(LauncherReviewState.NextReminderFileTime(receipt, shown, now) == tomorrow,
+        "A shown review schedules another reminder 24 hours later.");
+    Require(LauncherReviewState.NextReminderFileTime(receipt, shown, now.AddDays(2)) == tomorrow,
+        "Passing a stored deadline makes the same receipt due.");
+    Require(LauncherReviewState.NextReminderFileTime(receipt with { TransactionId = Guid.NewGuid() }, shown, now) == first &&
+        LauncherReviewState.NextReminderFileTime(receipt with { Target = target with { Scope = InstallScope.User } }, shown, now) == first,
+        "A different transaction or installation scope does not inherit the reminder delay.");
+    Require(LauncherReviewState.NextReminderFileTime(receipt, "invalid|" + shown, now) == first &&
+        LauncherReviewState.NextReminderFileTime(receipt, LauncherReviewState.ReminderValue(receipt, now.AddDays(2).ToFileTime()), now) == first,
+        "Malformed or unexpectedly far-future deadlines fall back to the receipt time.");
+    Require(LauncherReviewState.NextReminderFileTime(receipt with { CommittedUtc = now.AddDays(1) }, shown, now) == now.ToFileTime(),
+        "A clock rollback does not make a pending review wait indefinitely.");
 }
 
 static void CheckStandaloneRecoveryCatalog()

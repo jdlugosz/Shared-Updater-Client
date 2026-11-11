@@ -59,20 +59,27 @@ internal static class LauncherRecovery
             if (pendingOnly && (!pending || (setupReceipt is not null && !justUpdated)) && notice is null)
                 return new(ReviewAction.NotPending);
 
+            bool showReview = pendingOnly && pending;
             string text = string.Join("\n\n", installations.Select(Describe));
             if (justUpdated && automatic)
                 text = $"An automatic check opened Launcher Setup.\n\n{text}";
             if (notice is not null)
                 text = $"{notice}\n\n{text}";
 
+            using var recoveryIcon = installations
+                .Select(installation => LauncherRecoveryIcon.Load(installation.Target, installation.Receipt))
+                .OfType<Icon>()
+                .FirstOrDefault();
             var page = new TaskDialogPage
             {
-                Caption = justUpdated ? "Długosz Launcher" : "Shared Updater",
-                Heading = justUpdated ? "Is the update working?" : "Długosz Launcher recovery information",
+                Caption = showReview ? "Długosz Launcher" : "Shared Updater",
+                Heading = showReview ? "Is the update working?" : "Długosz Launcher recovery information",
                 Text = text,
-                Icon = TaskDialogIcon.Information,
+                Icon = recoveryIcon is null ? TaskDialogIcon.Information : null,
                 AllowCancel = true
             };
+            if (!showReview && recoveryIcon is not null)
+                page.Created += (_, _) => LauncherRecoveryIcon.SetWindowIcon(page.BoundDialog!.Handle, recoveryIcon);
             var choices = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
             bool multipleReceipts = installations.Count(installation => installation.Receipt is not null) > 1;
             foreach (var installation in installations)
@@ -107,13 +114,19 @@ internal static class LauncherRecovery
             var close = pending ? new TaskDialogButton("Review &later") : TaskDialogButton.Close;
             page.Buttons.Add(close);
             page.DefaultButton = close;
-            var choice = justUpdated ? ShowPostSetupReview(page, close, automatic) : TaskDialog.ShowDialog(page);
+            DeferReminders(installations);
+            var choice = showReview ? ShowPostSetupReview(page, close, automatic, recoveryIcon) : TaskDialog.ShowDialog(page);
             if (more is not null && choice == more)
                 return new(ReviewAction.MoreOptions);
             if (browse.TryGetValue(choice, out var targetChoice))
                 return new(ReviewAction.Finished, targetChoice);
             if (!choices.TryGetValue(choice, out var receipt))
+            {
+                // A user may leave the review open while evaluating Launcher.
+                // Give them a fresh day when they dismiss it.
+                DeferReminders(installations);
                 return new(ReviewAction.Finished);
+            }
 
             try
             {
@@ -128,7 +141,16 @@ internal static class LauncherRecovery
         }
     }
 
-    private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic)
+    private static void DeferReminders(Installation[] installations)
+    {
+        foreach (var installation in installations)
+        {
+            if (installation.IsPending && installation.Receipt is { } receipt)
+                LauncherReviewState.DeferReminder(receipt);
+        }
+    }
+
+    private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic, Icon? recoveryIcon)
     {
         // The topmost dialog is modal within the Updater process. Launcher can
         // still be used, and the dialog closes before browsing or opening Setup.
@@ -146,7 +168,8 @@ internal static class LauncherRecovery
             Font = messageFont,
             MinimizeBox = false,
             MaximizeBox = false,
-            ShowIcon = false
+            Icon = recoveryIcon,
+            ShowIcon = recoveryIcon is not null
         };
         using var emphasis = new Font(messageFont, FontStyle.Bold);
         var layout = new TableLayoutPanel
@@ -214,7 +237,7 @@ internal static class LauncherRecovery
         }
     }
 
-    private static Installation ReadInstallation(InstallScope scope) =>
+    internal static Installation ReadInstallation(InstallScope scope) =>
         ReadInstallation(scope, LauncherUpdateReceiptReader.ReadRegisteredTarget);
 
     internal static Installation ReadInstallation(InstallScope scope,
