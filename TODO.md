@@ -4,21 +4,29 @@
 
 - [x] Put **Launcher** and **Launcher Update History and Recovery** under **Długosz** in Start. Keep the normal Launcher shortcut available regardless of the sign-in startup setting. Migrate the old recovery link using Unicode-safe shortcuts. Launcher commit `21ab25f`.
 - [x] Verify the Win10 **Just me** upgrade and uninstall with the revised Setup. Both shortcuts opened, recovery worked with Launcher closed, and uninstall removed the owned shortcuts while preserving the profile.
-- [ ] Run the revised **All users** Setup and uninstall on Win10 with administrator consent. Confirm the common Start shortcuts and profile preservation through the actual installer. The isolated machine-scope shortcut test passed.
-- [ ] Bring **Is the update working?** forward after Setup and verify it is visible when another window has focus during a real automatic update. Verify that **Review later** and a trip through **More options** leave the decision pending.
-- [ ] Package the revised Launcher Setup in a new numbered development build and verify the published build through the Updater catalog.
+- [x] Verify the Win10 **All users** upgrade and Apps & features uninstall with the revised Setup. Both common Start shortcuts opened, recovery worked with Launcher closed, and uninstall removed the owned shortcuts and registration while preserving the profile.
+- [x] Verify on Win10 that **More options** returns to the same post-update review after browsing and **Review later** leaves the decision pending.
+- [x] Keep **Is the update working?** visible after an automatic update while another window has focus. Verified the fix in a Win10 1.1.0.27 to 1.1.0.33 upgrade with PowerShell retaining keyboard focus. Updater Client commit `351a191`.
+- [ ] Package the revised Launcher Setup and Updater Client foreground fix in numbered development builds and verify both through the Updater catalog.
 
 ## Recovery and maintenance
 
-- [ ] Offer **Roll back…** with the target version from both post-update review and standalone recovery. Retain the previous release executable until the new release is accepted. Use a verified retained executable for a quick revert when Setup can prove that only the executable changed and the companion files still match. Otherwise restore from the exact verified archive through scoped maintenance, preserving the profile and user edits.
-- [ ] Record the exact signed archive identity and managed-file evidence needed for restore. Make interrupted restores recoverable and skip the rejected build only after the rollback succeeds. See [remaining recovery work](DESIGN.md#remaining-recovery-work).
+- [x] Open **Launcher Update History and Recovery** when Launcher cannot start. **Browse packages…** lets the user choose and install an older verified package through normal Setup. See [recovery flow](DESIGN.md#recovery-flow).
+- [x] Retain older prerelease executables and the verified previous Release executable during registered updates, including a same-byte Release repair. **Keep this version** records acceptance. Launcher commit `639b298`.
+- [x] Provide scoped installer commands for executable-only rollback, profile-preserving repair from an extracted package, and uninstall.
+- [ ] Add **Roll back…** with the target version to post-update review and standalone recovery. Offer quick revert only when the retained executable matches its receipt and Setup can prove that only the executable changed. Recheck the companion files before switching the alias.
+- [ ] Record the exact signed archive identity and managed-file evidence. Restore from that verified archive when quick revert is unavailable, preserve the profile and user edits, and recover cleanly from interruption. Skip the rejected build after confirming successful rollback. See [remaining recovery work](DESIGN.md#remaining-recovery-work).
+- [ ] Add scoped cleanup of the retained Release executable after acceptance, once the exact archive can be recovered from history.
 - [ ] Expose verified reinstall or repair, rollback, and explicit uninstall through a scoped Launcher maintenance chooser. Verify discovery in Start, Settings, and Control Panel on Windows 10 and 11. See [Windows maintenance entry points](DESIGN.md#windows-maintenance-entry-points).
 
 ## Launcher proposals
 
 - [ ] Make a normal launch with no arguments reveal the existing default drawer for the same user, session, and installation. Slide it out on its current tab, including after **Hide**, or start it if none exists. Handle simultaneous launches and preserve the Restart and Setup relaunch behavior. An explicit configuration path continues to open a separate drawer, with separate runtime settings for each configuration.
 - [ ] Confirm how default activation should behave across Task View virtual desktops. The proposed behavior is to indicate that the default drawer is on another desktop and leave it there. Launches with an explicit configuration can open a drawer on the current desktop.
-- [ ] Give the Launcher log and filesystem-error journal a minimum retention window, proposed at 48 hours. Keep the 256 KiB rotation threshold and retain recent segments even when total size or file-count limits would otherwise remove them. Verify retention during heavy version discovery and across restarts.
+
+## Launcher logging
+
+- [x] Use the reusable `jmd.log` writer for the Launcher log and filesystem-error journal. Rotate at a nominal 256 KiB and retain recent segments for at least 48 hours. Verified live appends, cleanup of aged archives, restart, and native version discovery. Launcher commit `249840b`.
 
 ## Completed Updater work
 
