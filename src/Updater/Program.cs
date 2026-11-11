@@ -32,7 +32,7 @@ internal static class Program
             if (!resuming)
                 MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]\n" +
                     "       Updater.exe launcher --recovery [--scope user|machine]",
-                    "Shared Updater");
+                    UpdaterWindowTitle.Default);
             return 2;
         }
         if (!resuming && UpdaterSelfInstall.IsInstallationUpdating())
@@ -50,7 +50,7 @@ internal static class Program
         }
         catch (Exception ex) when (IsSettingsFailure(ex))
         {
-            return ReportSettingsFailure(manual);
+            return ReportSettingsFailure(manual, suite);
         }
     }
 
@@ -91,7 +91,7 @@ internal static class Program
         }
         catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception)
         {
-            return new(ReportSettingsFailure(manual: true));
+            return new(ReportSettingsFailure(manual: true, suite: "launcher"));
         }
     }
 
@@ -102,7 +102,7 @@ internal static class Program
         if (session is null)
         {
             if (manual)
-                MessageBox.Show("This application suite already has an updater session open.", "Shared Updater");
+                MessageBox.Show("This application suite already has an updater session open.", UpdaterWindowTitle.ForSuite(suite));
             return new(0);
         }
 
@@ -110,7 +110,8 @@ internal static class Program
             (LauncherUpdateReceiptReader.ReadRegisteredTarget(recoveryTarget.Scope) is not { } current ||
                 !recoveryTarget.IsSameInstallation(current)))
         {
-            ShowError("The registered Launcher installation changed. Review its current information before browsing packages.");
+            ShowError("The registered Launcher installation changed. Review its current information before browsing packages.",
+                UpdaterWindowTitle.Launcher);
             return new(1);
         }
 
@@ -183,7 +184,7 @@ internal static class Program
         bool resuming, string? resumeNotice)
     {
         try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice); }
-        catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual)); }
+        catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual, suite)); }
     }
 
     private static CheckResult CheckCatalog(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
@@ -207,7 +208,7 @@ internal static class Program
             }
             catch (UpdateException failure)
             {
-                if (manual && RetryManualCheck(failure, resumeNotice))
+                if (manual && RetryManualCheck(failure, resumeNotice, UpdaterWindowTitle.ForSuite(suite)))
                     continue;
                 if (!manual)
                     WindowsSettings.RecordAutomaticRetry(suite,
@@ -239,7 +240,7 @@ internal static class Program
             (ProductInstaller.RequiresScope(upgrade) || WindowsSettings.CanOpenLauncherSetupAutomatically(scope));
         var presentation = ChooseUpdatePresentation(manual, upgrade, canOpenSetup, pendingReview);
         if (presentation == UpdatePresentation.ProductSetup)
-            return OpenProductSetup(transport, upgrade!, scope);
+            return OpenProductSetup(transport, upgrade!, scope, UpdaterWindowTitle.ForFeed(feed));
         if (presentation == UpdatePresentation.PackageList)
         {
             var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
@@ -259,7 +260,7 @@ internal static class Program
         return canOpenSetup ? UpdatePresentation.ProductSetup : UpdatePresentation.PackageList;
     }
 
-    private static CheckResult OpenProductSetup(UpdateTransport transport, Artifact upgrade, InstallScope? scope)
+    private static CheckResult OpenProductSetup(UpdateTransport transport, Artifact upgrade, InstallScope? scope, string caption)
     {
         try
         {
@@ -285,19 +286,19 @@ internal static class Program
                 _ => "Couldn’t prepare Setup in the temporary folder."
             };
             ShowError($"Could not open Setup automatically.\n\n{detail}\n\n" +
-                "Open the application’s About window and choose Check now to try again.");
+                "Open the application’s About window and choose Check now to try again.", caption);
             return new(1);
         }
     }
 
-    private static bool RetryManualCheck(UpdateException failure, string? resumeNotice)
+    private static bool RetryManualCheck(UpdateException failure, string? resumeNotice, string caption)
     {
         var retry = new TaskDialogButton("&Retry");
         var dismiss = new TaskDialogButton("&Dismiss");
         string setupResult = resumeNotice is null ? "" : $"{resumeNotice}\n\n";
         return TaskDialog.ShowDialog(new TaskDialogPage
         {
-            Caption = "Shared Updater",
+            Caption = caption,
             Heading = "Could not check for updates",
             Text = $"{setupResult}{failure.Message}\n\nChoose Retry to check again, or Dismiss to check later.",
             Icon = TaskDialogIcon.Warning,
@@ -380,16 +381,16 @@ internal static class Program
         return recovery ? suite == "launcher" && anchor is null : anchor is null || manual;
     }
 
-    private static void ShowError(string message) =>
-        MessageBox.Show(message, "Shared Updater", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    private static void ShowError(string message, string caption) =>
+        MessageBox.Show(message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
     private static bool IsSettingsFailure(Exception error) =>
         error is IOException or UnauthorizedAccessException or SecurityException or InvalidDataException;
 
-    private static int ReportSettingsFailure(bool manual)
+    private static int ReportSettingsFailure(bool manual, string suite)
     {
         if (manual)
-            ShowError("Could not read or save the Windows updater settings.");
+            ShowError("Could not read or save the Windows updater settings.", UpdaterWindowTitle.ForSuite(suite));
         return 1;
     }
 }

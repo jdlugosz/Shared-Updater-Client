@@ -19,6 +19,7 @@ internal static class UpdaterSelfInstall
     internal const string ResumeManualArgument = "--after-manual-updater-setup";
     private const string CleanupVariable = "DLUGOSZ_UPDATER_COMPLETED_STAGE";
     private const string ResultVariable = "DLUGOSZ_UPDATER_SETUP_RESULT";
+    private const string SetupProductName = "Shared Updater Client Setup";
     private const string SetupName = "UpdaterSetup.exe";
     private const string LeaseName = "worker.lock";
     private const long MaximumSetupBytes = 64 * 1024 * 1024;
@@ -132,7 +133,7 @@ internal static class UpdaterSelfInstall
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, WorkerEvent(stage, "Ready"));
             using var accepted = new EventWaitHandle(false, EventResetMode.ManualReset, WorkerEvent(stage, "Accepted"));
             cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report("Starting Updater Setup…");
+            progress?.Report($"Starting {SetupProductName}…");
             using var process = Process.Start(worker);
             var waitTime = TimeSpan.FromSeconds(5);
             bool workerReady = process is not null && (cancellationToken.CanBeCanceled
@@ -239,7 +240,7 @@ internal static class UpdaterSelfInstall
             if (manual && accepted)
                 MessageBox.Show(error is UpdateException ? error.Message :
                     "Couldn’t reopen the Updater after Setup. Choose Check now in your app to try again.",
-                    "Shared Updater", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    SetupProductName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
         finally
@@ -367,7 +368,7 @@ internal static class UpdaterSelfInstall
         if (!UpdaterSetupSignature.IsTrusted(file))
             return false;
         var metadata = FileVersionInfo.GetVersionInfo(file.Name);
-        return metadata.ProductName == "Shared Updater Client Setup" &&
+        return metadata.ProductName == SetupProductName &&
             new Version(metadata.ProductMajorPart, metadata.ProductMinorPart, metadata.ProductBuildPart, metadata.ProductPrivatePart) == target;
     }
 

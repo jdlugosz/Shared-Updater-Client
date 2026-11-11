@@ -12,6 +12,7 @@ using SharedUpdater;
 var cases = new (string Name, Func<Task> Run)[]
 {
     ("Atom fixture and optional extensions", () => RunSync(ReadFeed)),
+    ("Updater titles use the short product name when it is available", () => RunSync(CheckUpdaterWindowTitles)),
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),
     ("Upgrade selection uses package, track, platform, and numeric version", () => RunSync(ChooseUpgrade)),
     ("Launcher build skips affect automatic selection only", () => RunSync(() => LauncherSkipTests.ChooseUpgrade(Parse(FeedFixture()).Artifacts.Single()))),
@@ -108,6 +109,19 @@ static void ReadFeed()
     Require(artifact.Sha256.Length == 32 && artifact.Sha256.All(value => value == 0), "Decoded SHA-256 bytes.");
     Require(artifact.Tracks.SequenceEqual(["release", "FredWIP*"]) && artifact.Requirements.Count == 0,
         "Namespaced tracks preserve mixed case and a final ephemeral marker.");
+}
+
+static void CheckUpdaterWindowTitles()
+{
+    var launcher = Parse(FeedFixture()) with { Title = "Długosz Launcher" };
+    var unnamed = new AtomFeed("theater-clock", "test", []);
+    Require(UpdaterWindowTitle.ForFeed(launcher) == "Launcher Updater" &&
+        UpdaterWindowTitle.ForSuite("launcher") == "Launcher Updater", "Launcher uses its short name with or without a feed.");
+    Require(UpdaterWindowTitle.ForFeed(unnamed with { Title = "Theater Clock" }) == "Theater Clock Updater",
+        "Use the display name supplied by another suite's feed.");
+    Require(UpdaterWindowTitle.ForFeed(unnamed) == "Updater" &&
+        UpdaterWindowTitle.ForFeed(unnamed with { Title = " " }) == "Updater" &&
+        UpdaterWindowTitle.ForSuite(unnamed.Suite) == "Updater", "An absent display name uses the generic title.");
 }
 
 static void RejectInvalidFeeds()

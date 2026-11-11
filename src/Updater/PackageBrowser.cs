@@ -93,7 +93,7 @@ internal sealed class PackageBrowser : Form
         updaterUpgrade = UpdatePolicy.FindUpdaterUpgrade(feed, runningUpdaterVersion, UpdatePolicy.NativePlatform);
         track = settings.Track;
         upgradeFont = new Font(packages.Font, FontStyle.Bold);
-        Text = $"Updates for {feed.Title}";
+        Text = UpdaterWindowTitle.ForFeed(feed);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
         ClientSize = new Size(850, 440);

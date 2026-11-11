@@ -79,7 +79,7 @@ internal static class LauncherRecovery
                 .FirstOrDefault();
             var page = new TaskDialogPage
             {
-                Caption = showReview ? "Długosz Launcher" : "Shared Updater",
+                Caption = UpdaterWindowTitle.Launcher,
                 Heading = showReview ? "Is the update working?" : "Długosz Launcher recovery information",
                 Text = text,
                 Icon = recoveryIcon is null ? TaskDialogIcon.Information : null,
@@ -184,7 +184,7 @@ internal static class LauncherRecovery
         var cancel = TaskDialogButton.Cancel;
         var page = new TaskDialogPage
         {
-            Caption = "Długosz Launcher",
+            Caption = UpdaterWindowTitle.Launcher,
             Heading = $"Roll back to Launcher {receipt.Previous.Version}?",
             Text = $"{ScopeName(receipt.Target.Scope)}\n{receipt.Target.Directory}\n\n" +
                 "Setup will close any running copies in this installation and restore the previous executable. " +
@@ -202,7 +202,7 @@ internal static class LauncherRecovery
         using var icon = LauncherRecoveryIcon.Load(target, receipt: null);
         var page = new TaskDialogPage
         {
-            Caption = "Długosz Launcher",
+            Caption = UpdaterWindowTitle.Launcher,
             Heading = "Rollback complete",
             Text = outcome,
             AllowCancel = true
