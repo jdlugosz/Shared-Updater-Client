@@ -85,13 +85,19 @@ The catalog offers **Skip build** and **Allow build** for Launcher installers wh
 
 Prerelease Setup retains older executables. Registered Release Setup retains one verified previous executable when its numeric version and SHA-256 agree with the scoped update receipt. It keeps that file during a matching same-byte repair as well. **Keep this version** acknowledges the review. Cleanup of that retained file is a separate planned operation.
 
+### Verified quick rollback
+
+**Is the update working?** and **Launcher Update History and Recovery** offer **Roll back…** with the target version for an eligible installation. Setup records a top-level `QuickRollback` marker with the exact `LastUpdate` transaction when the previous and incoming managed companion paths and SHA-256 digests agree, the installed companion bytes match, and no profile migration or other incompatible Setup changes are planned. The previous numbered executable must still match its receipt. An older receipt or changed companion files leave the catalog available for a normal reinstall.
+
+Numbered Launcher packages currently stamp their version and build provenance into the bundled SVG Extractor. A change to that EXE counts as a companion change and needs the archive restore path below.
+
+After confirmation, Updater runs the installed maintenance command for the selected registration. The command takes the expected transaction ID and derives the destination and previous version from that receipt. Machine rollback uses the protected Program Files installation and requests elevation for the file and registration work. It stops the scoped instances, retains their restart arguments, and rechecks the active and previous executables and managed companions under the install lock. It changes the executable alias, registration, and manifest while preserving profile and companion files. On a handled failure, it restores the prior state from its staged backups.
+
+A successful restore replaces the pending `LastUpdate` with `LastRollback`, which records the rejected transaction ID and the restored version and SHA-256. Updater checks that proof against the restored registration and executable. When Updater originally installed the rejected package, it recorded the catalog build ID against the exact verified receipt in the per-user `InstalledBuild` key. After verifying the restore, it adds that build ID to the scoped skip list, then restarts Launcher in the original user's session. If the catalog identity or skip write is unavailable, the result directs the user to **Skip build** before restarting. The restored installation remains usable offline.
+
 ### Remaining recovery work
 
 Record the active and previous successful installation for each exact copy, including its scope, package, immutable build ID, platform artifact, and verified digest. The installer owns this record so it also captures manual and offline installations. Record a transition when setup has committed and the registered active build confirms the result. A download, a canceled setup, or a failed setup leaves the successful history intact.
-
-Offer **Roll back to <version>…** in both the post-update review and standalone Launcher recovery information once the installer can verify and restore the selected build. The standalone entry point makes the action available even if Launcher cannot start.
-
-**Roll back** shows the exact previous build. Offer quick revert only when the previous numbered EXE matches its recorded digest and Setup can prove the executable was the only payload change. Compare the installed companion file sets and digests across the transition, including additions and removals, and account for any Setup changes to the profile. Revalidate the retained EXE and companion files before restoring. The quick path can reuse Launcher's executable-only maintenance operation to replace the alias and refresh installation metadata for the same scope, then start Launcher again.
 
 Preserve the exact archived build and artifact identity in history after cleanup. If another file changed, the quick-revert checks fail, or cleanup already removed the EXE, use the verified previous package to restore the required files while preserving the user's profile.
 
