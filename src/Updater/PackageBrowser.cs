@@ -214,7 +214,7 @@ internal sealed class PackageBrowser : Form
         version.FlatAppearance.BorderSize = 0;
         var updateNotice = new LinkLabel
         {
-            Text = "Updater Client update available", AutoSize = true, Anchor = AnchorStyles.Left
+            Text = "Updater Client update available", AutoSize = true, Anchor = AnchorStyles.Left, Font = upgradeFont
         };
 
         var header = new TableLayoutPanel

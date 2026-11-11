@@ -99,6 +99,8 @@ internal static class ProductInstaller
             {
                 UseShellExecute = true,
                 WorkingDirectory = payload.FullName,
+                // The batch file's console is hidden. PowerShell shows Setup in its own window.
+                WindowStyle = ProcessWindowStyle.Hidden,
                 ErrorDialog = true,
                 ErrorDialogParentHandle = owner
             };
