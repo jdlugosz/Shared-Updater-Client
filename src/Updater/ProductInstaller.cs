@@ -84,8 +84,14 @@ internal static class ProductInstaller
     internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload, string version, string? executableHash,
         bool requiresScope) : IDisposable
     {
-        internal async Task<SetupAttempt?> RunAsync(IntPtr owner, InstallScope? scope)
+        internal async Task<SetupAttempt?> RunAsync(InstallScope? scope)
         {
+            string scopeArgument = requiresScope ? scope switch
+            {
+                InstallScope.User => " user",
+                InstallScope.Machine => " machine",
+                _ => throw new UpdateException("Setup requires an explicit installation scope.")
+            } : "";
             SetupAttempt? attempt = null;
             if (executableHash is not null)
             {
@@ -95,22 +101,15 @@ internal static class ProductInstaller
                 using var marker = File.Open(Path.Combine(payload.FullName, TransactionMarker), FileMode.CreateNew, FileAccess.Write);
                 marker.Write(Encoding.ASCII.GetBytes(attempt.TransactionId.ToString("N")));
             }
-            var start = new ProcessStartInfo(Path.Combine(payload.FullName, EntryPoint))
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
             {
-                UseShellExecute = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
                 WorkingDirectory = payload.FullName,
-                // The batch file's console is hidden. PowerShell shows Setup in its own window.
-                WindowStyle = ProcessWindowStyle.Hidden,
-                ErrorDialog = true,
-                ErrorDialogParentHandle = owner
+                // /s strips the outer quotes. The inner pair protects the expanded batch path.
+                Arguments = "/d /e:on /v:off /s /c \"\"%DLUGOSZ_UPDATER_SETUP_ENTRY%\"" + scopeArgument + "\""
             };
-            if (requiresScope)
-                start.ArgumentList.Add(scope switch
-                {
-                    InstallScope.User => "user",
-                    InstallScope.Machine => "machine",
-                    _ => throw new UpdateException("Setup requires an explicit installation scope.")
-                });
+            start.Environment["DLUGOSZ_UPDATER_SETUP_ENTRY"] = Path.Combine(payload.FullName, EntryPoint);
             using var setup = Process.Start(start) ?? throw new UpdateException("Windows did not start Setup.");
             await setup.WaitForExitAsync().ConfigureAwait(false);
             if (setup.ExitCode != 0)

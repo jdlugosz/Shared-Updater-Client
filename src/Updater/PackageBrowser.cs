@@ -727,7 +727,7 @@ internal sealed class PackageBrowser : Form
         setupRunning = true;
         UpdateButtons();
         status.Text = $"Follow {feed.Title} Setup to install the update.";
-        var attempt = await setup.RunAsync(Handle, applicationScope);
+        var attempt = await setup.RunAsync(applicationScope);
         setupReview = await Task.Run(() => LauncherRecovery.FindCommittedSetup(attempt));
         if (setupReview is not null)
             closeAfterTransfer = true;

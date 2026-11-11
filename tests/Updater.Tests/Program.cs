@@ -41,6 +41,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Verified download history matches the exact artifact bytes across sessions", () => RunSync(CheckDownloadHistory)),
     ("Install authenticates and extracts a Launcher ZIP", VerifyInstallerArchiveAsync),
     ("An opted-in product uses its own scoped installer and archive layout", VerifyScopedProductArchiveAsync),
+    ("Product Setup passes scope and exit status without allocating a console", VerifyInstallerConsoleAsync),
     ("Installer extraction rejects unsafe entries", RejectUnsafeInstallerArchiveAsync),
     ("Unverified downloads leave no files", RejectInvalidDownloadsAsync),
     ("Canceled download removes the partial file", CancelDownloadAsync),
@@ -1052,7 +1053,7 @@ static async Task VerifyScopedProductArchiveAsync()
         Require(File.Exists(Path.Combine(folder.FullName, script)), "The suite's exact package directory was extracted.");
 
         using var prepared = new ProductInstaller.PreparedSetup(folder, folder, artifact.Version, null, requiresScope: true);
-        await ThrowsAsync<UpdateException>(() => prepared.RunAsync(IntPtr.Zero, null));
+        await ThrowsAsync<UpdateException>(() => prepared.RunAsync(null));
     }
     finally
     {
@@ -1082,6 +1083,56 @@ static async Task RejectUnsafeInstallerArchiveAsync()
         {
             folder.Delete(recursive: true);
         }
+    }
+}
+
+static async Task VerifyInstallerConsoleAsync()
+{
+    const string entry = """
+        @echo off
+        "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0Probe.ps1" %*
+        exit /b %errorlevel%
+        """;
+    const string probe = """
+        param([string] $Scope)
+        $ErrorActionPreference = 'Stop'
+        Add-Type @'
+        using System;
+        using System.Runtime.InteropServices;
+        public static class SetupConsole {
+            [DllImport("kernel32.dll")]
+            public static extern IntPtr GetConsoleWindow();
+        }
+        '@
+        $console = [SetupConsole]::GetConsoleWindow()
+        [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'result.txt'), [string[]]@($Scope, $console.ToInt64()))
+        if ($Scope -eq 'machine') { exit 53 }
+        exit 0
+        """;
+
+    (InstallScope? Scope, string ExpectedScope)[] cases = [(null, ""), (InstallScope.User, "user"), (InstallScope.Machine, "machine")];
+    foreach (var (scope, expectedScope) in cases)
+    {
+        var work = Directory.CreateTempSubdirectory("updater-setup-console-test-");
+        var payload = work.CreateSubdirectory("setup (space & %TEMP% !TEMP!)");
+        using var prepared = new ProductInstaller.PreparedSetup(work, payload, "1.0.0", null, requiresScope: scope is not null);
+        await File.WriteAllTextAsync(Path.Combine(payload.FullName, "Install.cmd"), entry);
+        await File.WriteAllTextAsync(Path.Combine(payload.FullName, "Probe.ps1"), probe);
+
+        Task<ProductInstaller.SetupAttempt?> run = prepared.RunAsync(scope)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+        if (scope == InstallScope.Machine)
+        {
+            var error = await ThrowsAsync<UpdateException>(() => run);
+            Require(error.Message.Contains("53", StringComparison.Ordinal), "Setup preserves the batch file's nonzero exit code.");
+        }
+        else
+        {
+            await run;
+        }
+
+        var result = await File.ReadAllLinesAsync(Path.Combine(payload.FullName, "result.txt"));
+        Require(result.SequenceEqual([expectedScope, "0"]), "Windows PowerShell receives the setup scope without an attached console.");
     }
 }
 

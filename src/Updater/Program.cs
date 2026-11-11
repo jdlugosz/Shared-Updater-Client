@@ -231,7 +231,7 @@ internal static class Program
             using var setup = ProductInstaller.PrepareAsync(transport, upgrade, CancellationToken.None)
                 .GetAwaiter().GetResult();
             // Start the interactive installer on the Updater's STA thread.
-            var attempt = setup.RunAsync(IntPtr.Zero, scope).GetAwaiter().GetResult();
+            var attempt = setup.RunAsync(scope).GetAwaiter().GetResult();
             return new(0, SetupReview: LauncherRecovery.FindCommittedSetup(attempt), AutomaticSetup: true);
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223)
