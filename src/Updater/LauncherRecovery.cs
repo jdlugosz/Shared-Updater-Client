@@ -107,7 +107,7 @@ internal static class LauncherRecovery
             var close = pending ? new TaskDialogButton("Review &later") : TaskDialogButton.Close;
             page.Buttons.Add(close);
             page.DefaultButton = close;
-            var choice = justUpdated ? ShowPostSetupReview(page, close) : TaskDialog.ShowDialog(page);
+            var choice = justUpdated ? ShowPostSetupReview(page, close, automatic) : TaskDialog.ShowDialog(page);
             if (more is not null && choice == more)
                 return new(ReviewAction.MoreOptions);
             if (browse.TryGetValue(choice, out var targetChoice))
@@ -128,12 +128,12 @@ internal static class LauncherRecovery
         }
     }
 
-    private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close)
+    private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic)
     {
         // The topmost dialog is modal within the Updater process. Launcher can
         // still be used, and the dialog closes before browsing or opening Setup.
         Font messageFont = SystemFonts.MessageBoxFont ?? Control.DefaultFont;
-        using var form = new Form
+        using var form = new PostSetupReviewForm(automatic)
         {
             Text = page.Caption,
             StartPosition = FormStartPosition.CenterScreen,
@@ -146,8 +146,7 @@ internal static class LauncherRecovery
             Font = messageFont,
             MinimizeBox = false,
             MaximizeBox = false,
-            ShowIcon = false,
-            TopMost = true
+            ShowIcon = false
         };
         using var emphasis = new Font(messageFont, FontStyle.Bold);
         var layout = new TableLayoutPanel
@@ -195,6 +194,24 @@ internal static class LauncherRecovery
             MaximumSize = new Size(520, 0),
             Margin = new Padding(0, 0, 0, 12)
         });
+    }
+
+    private sealed class PostSetupReviewForm(bool automatic) : Form
+    {
+        protected override bool ShowWithoutActivation => automatic;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                // Create the window as topmost so an automatic review can
+                // appear even when Windows denies foreground activation.
+                const int wsExTopmost = 0x0008;
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= wsExTopmost;
+                return parameters;
+            }
+        }
     }
 
     private static Installation ReadInstallation(InstallScope scope) =>
