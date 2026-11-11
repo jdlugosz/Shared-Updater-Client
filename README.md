@@ -54,6 +54,8 @@ When Launcher Setup supports the Updater's transaction marker, a verified upgrad
 
 In the catalog, select a Launcher installer and choose **Skip build** to exclude that build from automatic updates on any track. **Allow build** clears the preference. The preference belongs to the selected Launcher installation and Windows account. The package stays available for manual download or installation.
 
+Launcher Setup records the latest previous-to-current transition in `Launcher.install-manifest.json` beside `Launcher.exe`. Updater saves skipped catalog build IDs and the **Keep this version** decision under the current user's `HKCU\Software\Długosz\Updater\launcher` registry key. See [local storage](DESIGN.md#local-storage) for the fields and how the installation is identified.
+
 ## Try a feed connection failure
 
 From the project directory in 64-bit PowerShell, run a manual check for a temporary suite whose HTTPS endpoint is a closed loopback port. The normal Launcher check and its preferences stay separate from this test.
