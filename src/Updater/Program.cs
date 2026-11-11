@@ -121,12 +121,13 @@ internal static class Program
             bool automaticReminder = !manual && !resuming && scope is { } selected &&
                 LauncherReviewState.ObserveReminder(selected, DateTimeOffset.UtcNow);
             LauncherStartupIssue? startupIssue = null;
-            return RunLauncherReview(manual, resuming, scope,
-                (selectedScope, receipt, automatic) => LauncherRecovery.ShowPending(selectedScope, receipt, automatic,
-                    receipt is null ? null : startupIssue),
+            string? revertVersion = null;
+            return RunLauncherReview(manual, resuming, scope, Review,
                 (browseManually, afterSetup, selectedScope) =>
                 {
-                    var result = Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null);
+                    var result = Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null,
+                        revertVersion);
+                    revertVersion = null;
                     if (result.SetupReview is { } receipt)
                         startupIssue = result.StartupPlan is { } plan ? LauncherStartupMonitor.Watch(receipt, plan) : null;
                     else if (result.StartupPlan is { } startup && (startup.Scope is null || startup.Arguments.Length != 0))
@@ -135,6 +136,20 @@ internal static class Program
                     return result;
                 },
                 skipInitialReview: recoveryTarget is not null, automaticReminder: automaticReminder, reminderOnly: reminderOnly);
+
+            LauncherRecovery.ReviewAction Review(InstallScope selectedScope, LauncherUpdateReceipt? receipt, bool automatic)
+            {
+                while (true)
+                {
+                    var action = LauncherRecovery.ShowPending(selectedScope, receipt, automatic, receipt is null ? null : startupIssue,
+                        previous => revertVersion = previous.Previous.Version);
+                    if (action != LauncherRecovery.ReviewAction.StartAgain || receipt is null ||
+                        startupIssue?.RetryArguments is not { Length: > 0 } arguments)
+                        return action;
+                    startupIssue = LauncherStartupMonitor.Watch(receipt, new(selectedScope, arguments));
+                    automatic = false;
+                }
+            }
         }
 
         return Check(suite, manual, scope, anchor, resuming, resumeNotice);
@@ -193,14 +208,14 @@ internal static class Program
     }
 
     private static CheckResult Check(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, string? resumeNotice)
+        bool resuming, string? resumeNotice, string? revertVersion = null)
     {
-        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice); }
+        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice, revertVersion); }
         catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual, suite)); }
     }
 
     private static CheckResult CheckCatalog(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, string? resumeNotice)
+        bool resuming, string? resumeNotice, string? revertVersion)
     {
         var settings = WindowsSettings.Read(suite, scope);
         if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
@@ -256,7 +271,7 @@ internal static class Program
         if (presentation == UpdatePresentation.PackageList)
         {
             var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
-                showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice, skips: skips);
+                showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice, skips: skips, revertVersion: revertVersion);
             return new(0, browser.UpdaterHandoffAccepted, browser.SetupReview, StartupPlan: browser.StartupPlan);
         }
         return new(0);

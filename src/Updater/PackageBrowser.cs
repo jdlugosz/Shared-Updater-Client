@@ -69,9 +69,9 @@ internal sealed class PackageBrowser : Form
 
     internal static Outcome Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null,
-        LauncherSkipSnapshot? skips = null)
+        LauncherSkipSnapshot? skips = null, string? revertVersion = null)
     {
-        using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice, skips);
+        using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice, skips, revertVersion);
         if (anchor is BrowserAnchor about)
             BrowserPlacement.Attach(browser, about);
         browser.Load += (_, _) => browser.FitTitleColumn();
@@ -81,7 +81,7 @@ internal sealed class PackageBrowser : Form
 
     private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null,
-        LauncherSkipSnapshot? skips = null)
+        LauncherSkipSnapshot? skips = null, string? revertVersion = null)
     {
         this.transport = transport;
         this.feed = feed;
@@ -186,7 +186,11 @@ internal sealed class PackageBrowser : Form
         install.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: true);
         skipBuild.Click += (_, _) => ChangeBuildSkip();
         cancel.Click += (_, _) => transfer?.Cancel();
-        if (RefreshPackages() is { } initial)
+        var (revert, ambiguous) = revertVersion is null ? (null, false) : FindRevertArtifact(feed, registration, revertVersion);
+        if (revert is not null && !ProductInstaller.CanInstall(feed.Suite, revert, applicationScope))
+            revert = null;
+        var initial = RefreshPackages(revert);
+        if (initial is not null && (revertVersion is null || revert is not null))
         {
             Shown += (_, _) =>
             {
@@ -194,9 +198,27 @@ internal sealed class PackageBrowser : Form
                 packages.Focus();
             };
         }
-        if (resumeNotice is not null)
+        if (revertVersion is not null)
+        {
+            status.Text = revert is not null ? $"Choose Install… to open Setup for Launcher {revert.Version}." :
+                ambiguous ? $"Several packages offer Launcher {revertVersion}. Check their details before installing." :
+                $"No installable Launcher {revertVersion} package is available for this installation.";
+        }
+        else if (resumeNotice is not null)
             status.Text = resumeNotice;
         UpdateButtons();
+    }
+
+    internal static (Artifact? Artifact, bool Ambiguous) FindRevertArtifact(AtomFeed feed, SuiteRegistration? registration, string version)
+    {
+        if (feed.Suite != "launcher" || registration is not { Package: "launcher" } ||
+            !UpdatePolicy.TryReadNumericVersion(version, out var previous) ||
+            !UpdatePolicy.TryReadNumericVersion(registration.Version, out var current) || previous == current)
+            return (null, false);
+
+        var matches = feed.Artifacts.Where(artifact => ProductInstaller.Supports(feed.Suite, artifact) &&
+            UpdatePolicy.TryReadNumericVersion(artifact.Version, out var offered) && offered == previous).Take(2).ToArray();
+        return matches.Length == 1 ? (matches[0], false) : (null, matches.Length > 1);
     }
 
     private Artifact? SelectedArtifact =>

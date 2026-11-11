@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security;
 
@@ -6,7 +7,7 @@ namespace SharedUpdater;
 
 internal static class LauncherRecovery
 {
-    internal enum ReviewAction { NotPending, Finished, MoreOptions, Kept }
+    internal enum ReviewAction { NotPending, Finished, MoreOptions, Kept, StartAgain }
 
     internal sealed record Installation(InstallScope Scope, LauncherRegisteredTarget? Target, LauncherUpdateReceipt? Receipt,
         bool? Kept, bool CanQuickRollback = false, LauncherRollbackReceipt? LastRollback = null)
@@ -21,8 +22,8 @@ internal static class LauncherRecovery
         Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine], pendingOnly: false).BrowseTarget;
 
     internal static ReviewAction ShowPending(InstallScope scope, LauncherUpdateReceipt? setupReceipt = null,
-        bool automatic = false, LauncherStartupIssue? startupIssue = null) =>
-        Show([scope], pendingOnly: true, setupReceipt, automatic, startupIssue).Action;
+        bool automatic = false, LauncherStartupIssue? startupIssue = null, Action<LauncherUpdateReceipt>? browsePrevious = null) =>
+        Show([scope], pendingOnly: true, setupReceipt, automatic, startupIssue, browsePrevious).Action;
 
     internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).IsPending;
 
@@ -54,7 +55,7 @@ internal static class LauncherRecovery
     }
 
     private static ReviewDialogResult Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
-        bool automatic = false, LauncherStartupIssue? startupIssue = null)
+        bool automatic = false, LauncherStartupIssue? startupIssue = null, Action<LauncherUpdateReceipt>? browsePrevious = null)
     {
         string? notice = null;
         while (true)
@@ -69,13 +70,20 @@ internal static class LauncherRecovery
 
             bool showReview = pendingOnly && pending;
             var issue = justUpdated ? startupIssue : null;
+            bool settingsError = issue?.Kind == LauncherStartupKind.Settings;
+            string[] editPaths = issue?.SettingsPaths ?? [];
+            bool canRestart = issue?.RetryArguments is { Length: > 0 };
             string text = string.Join("\n\n", installations.Select(Describe));
             if (justUpdated && automatic)
                 text = $"An automatic check opened Launcher Setup.\n\n{text}";
             if (issue is not null)
             {
-                string guidance = issue.Kind == LauncherStartupKind.Settings ? "\n\nCorrect the settings file, then open Launcher again." : "";
-                text = $"{issue.Detail}{guidance}\n\n{text}";
+                string guidance = !settingsError ? "" : canRestart
+                    ? "\n\nCorrect and save your settings, then choose Start again."
+                    : "\n\nCorrect your settings, then open Launcher again.";
+                string file = editPaths is [string path] && !issue.Detail.Contains(path, StringComparison.OrdinalIgnoreCase)
+                    ? $"\n\n{path}" : "";
+                text = $"{issue.Detail}{file}{guidance}\n\n{text}";
             }
             if (notice is not null)
                 text = $"{notice}\n\n{text}";
@@ -101,11 +109,17 @@ internal static class LauncherRecovery
             };
             if (!showReview && recoveryIcon is not null)
                 page.Created += (_, _) => LauncherRecoveryIcon.SetWindowIcon(page.BoundDialog!.Handle, recoveryIcon);
+            var edit = editPaths.Length == 0 ? null : new TaskDialogButton(editPaths.Length == 1 ? "&Edit" : "&Edit…");
+            if (edit is not null)
+                page.Buttons.Add(edit);
+            var restart = canRestart ? new TaskDialogButton("&Start again") : null;
+            if (restart is not null)
+                page.Buttons.Add(restart);
             var choices = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
             bool multipleReceipts = installations.Count(installation => installation.Receipt is not null) > 1;
             foreach (var installation in installations)
             {
-                if (installation is not { Kept: false, Receipt.ActiveState: LauncherActiveState.MatchesReceipt })
+                if (settingsError || installation is not { Kept: false, Receipt.ActiveState: LauncherActiveState.MatchesReceipt })
                     continue;
                 string suffix = multipleReceipts ? $" ({ScopeName(installation.Scope)})" : "";
                 var keep = new TaskDialogButton($"Keep this version{suffix}");
@@ -116,17 +130,25 @@ internal static class LauncherRecovery
                 page.Text += "\n\nKeeping a version saves the decision for this Windows account.";
 
             var rollbacks = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
+            var previousPackages = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
             bool offerRollback = issue?.Kind is not (LauncherStartupKind.Settings or LauncherStartupKind.Unverified);
             foreach (var installation in installations)
             {
-                if (!offerRollback || !installation.CanQuickRollback || installation.Receipt is not { } eligible)
+                if (!offerRollback || installation.Receipt is not { } eligible)
                     continue;
                 string suffix = multipleReceipts ? $" ({ScopeName(installation.Scope)})" : "";
-                var rollback = new TaskDialogButton($"Roll back to {eligible.Previous.Version}…{suffix}");
+                var rollback = new TaskDialogButton($"Revert to {eligible.Previous.Version}…{suffix}");
+                if (installation.CanQuickRollback)
+                    rollbacks.Add(rollback, eligible);
+                else if (showReview && browsePrevious is not null)
+                    previousPackages.Add(rollback, eligible);
+                else
+                    continue;
                 page.Buttons.Add(rollback);
-                rollbacks.Add(rollback, eligible);
             }
-            if (offerRollback && rollbacks.Count == 0 && installations.Any(installation => installation.Receipt is not null))
+            if (previousPackages.Count != 0)
+                page.Text += "\n\nRevert opens the catalog so you can reinstall the previous version. Choose the same installation scope in Setup.";
+            else if (offerRollback && rollbacks.Count == 0 && installations.Any(installation => installation.Receipt is not null))
                 page.Text += pendingOnly
                     ? "\n\nQuick rollback is unavailable. Use More options to install an older package."
                     : "\n\nQuick rollback is unavailable. Browse packages to install an older version.";
@@ -152,7 +174,16 @@ internal static class LauncherRecovery
             page.Buttons.Add(close);
             page.DefaultButton = close;
             DeferReminders(installations);
-            var choice = showReview ? ShowPostSetupReview(page, close, automatic, recoveryIcon, issue is null) : TaskDialog.ShowDialog(page);
+            var choice = showReview
+                ? ShowPostSetupReview(page, close, automatic, recoveryIcon, issue is null, settingsError, edit, editPaths)
+                : TaskDialog.ShowDialog(page);
+            if (restart is not null && choice == restart)
+                return new(ReviewAction.StartAgain);
+            if (previousPackages.TryGetValue(choice, out var previous))
+            {
+                browsePrevious!(previous);
+                return new(ReviewAction.MoreOptions);
+            }
             if (more is not null && choice == more)
                 return new(ReviewAction.MoreOptions);
             if (browse.TryGetValue(choice, out var targetChoice))
@@ -195,12 +226,12 @@ internal static class LauncherRecovery
 
     private static bool ConfirmRollback(LauncherUpdateReceipt receipt)
     {
-        var confirm = new TaskDialogButton("Roll back");
+        var confirm = new TaskDialogButton("Revert");
         var cancel = TaskDialogButton.Cancel;
         var page = new TaskDialogPage
         {
             Caption = UpdaterWindowTitle.Launcher,
-            Heading = $"Roll back to Launcher {receipt.Previous.Version}?",
+            Heading = $"Revert to Launcher {receipt.Previous.Version}?",
             Text = $"{ScopeName(receipt.Target.Scope)}\n{receipt.Target.Directory}\n\n" +
                 "Setup will close any running copies in this installation and restore the previous executable. " +
                 "Your profile and companion files will stay in place.",
@@ -243,7 +274,7 @@ internal static class LauncherRecovery
     }
 
     private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic,
-        Icon? recoveryIcon, bool canEvaluate)
+        Icon? recoveryIcon, bool canEvaluate, bool settingsError, TaskDialogButton? edit, string[] editPaths)
     {
         // The topmost dialog is modal within the Updater process. Launcher can
         // still be used, and the dialog closes before browsing or opening Setup.
@@ -264,7 +295,10 @@ internal static class LauncherRecovery
             Icon = recoveryIcon,
             ShowIcon = recoveryIcon is not null
         };
+        form.TopMost = true;
         using var emphasis = new Font(messageFont, FontStyle.Bold);
+        using var errorHeading = new Font(messageFont.FontFamily, messageFont.Size * 1.25f, FontStyle.Bold, messageFont.Unit);
+        using var fileMenu = new ContextMenuStrip();
         var layout = new TableLayoutPanel
         {
             ColumnCount = 1,
@@ -273,7 +307,8 @@ internal static class LauncherRecovery
             Padding = new Padding(18)
         };
         form.Controls.Add(layout);
-        AddText(page.Heading, emphasis, SystemColors.WindowText);
+        AddText(page.Heading, settingsError ? errorHeading : emphasis,
+            settingsError && !SystemInformation.HighContrast ? Color.FromArgb(165, 28, 38) : SystemColors.WindowText);
         AddText(page.Text, messageFont, SystemColors.WindowText);
         if (canEvaluate)
             AddText("Feel free to keep this window open while you evaluate Długosz Launcher.", emphasis,
@@ -288,9 +323,22 @@ internal static class LauncherRecovery
             {
                 Text = choice.Text,
                 AutoSize = true,
-                DialogResult = choice == close ? DialogResult.Cancel : DialogResult.OK
+                DialogResult = choice == edit ? DialogResult.None : choice == close ? DialogResult.Cancel : DialogResult.OK
             };
-            button.Click += (_, _) => selection = choice;
+            if (choice == edit)
+            {
+                foreach (string path in editPaths)
+                    fileMenu.Items.Add(path.Replace("&", "&&"), null, (_, _) => OpenSettingsInEditor(form, path));
+                button.Click += (_, _) =>
+                {
+                    if (editPaths.Length == 1)
+                        OpenSettingsInEditor(form, editPaths[0]);
+                    else
+                        fileMenu.Show(button, new Point(0, button.Height));
+                };
+            }
+            else
+                button.Click += (_, _) => selection = choice;
             actions.Controls.Add(button);
             if (choice == close)
             {
@@ -311,6 +359,28 @@ internal static class LauncherRecovery
             MaximumSize = new Size(520, 0),
             Margin = new Padding(0, 0, 0, 12)
         });
+    }
+
+    private static void OpenSettingsInEditor(Form form, string path)
+    {
+        try
+        {
+            if (LauncherStartupMonitor.GetEditableSettingsPath(path) is not { } file)
+                throw new IOException("The settings file is no longer available.");
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"))
+            {
+                UseShellExecute = false
+            };
+            start.ArgumentList.Add(file);
+            using var editor = Process.Start(start) ?? throw new IOException("Windows could not start Notepad.");
+            // Give the editor room to open over the review window.
+            form.TopMost = false;
+        }
+        catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception)
+        {
+            MessageBox.Show(form, $"Could not open the settings file.\n\n{path}\n\n{error.Message}",
+                UpdaterWindowTitle.Launcher, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private sealed class PostSetupReviewForm(bool automatic) : Form

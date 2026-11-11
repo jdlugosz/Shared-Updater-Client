@@ -8,7 +8,8 @@ using Microsoft.Win32.SafeHandles;
 namespace SharedUpdater;
 
 internal enum LauncherStartupKind { Settings, Failed, Slow, Unverified }
-internal sealed record LauncherStartupIssue(LauncherStartupKind Kind, string Detail);
+internal sealed record LauncherStartupIssue(LauncherStartupKind Kind, string Detail, string[]? SettingsPaths = null,
+    string[]? RetryArguments = null);
 
 internal static class LauncherStartupMonitor
 {
@@ -41,15 +42,16 @@ internal static class LauncherStartupMonitor
         TimeSpan startupInterval, Func<int, bool> keepWaiting)
     {
         var pending = new List<Launch>();
-        var issues = new List<LauncherStartupIssue>();
+        var failures = new LauncherStartupIssue?[argumentsList.Count];
+        LauncherStartupIssue? slow = null;
         try
         {
-            foreach (string arguments in argumentsList)
+            for (int index = 0; index < argumentsList.Count; index++)
             {
-                try { pending.Add(Launch.Start(executable, arguments)); }
+                try { pending.Add(Launch.Start(executable, argumentsList[index], index)); }
                 catch (Win32Exception error)
                 {
-                    issues.Add(new(LauncherStartupKind.Failed, $"Windows could not start Launcher. {error.Message}"));
+                    failures[index] = new(LauncherStartupKind.Failed, $"Windows could not start Launcher. {error.Message}");
                 }
             }
 
@@ -58,17 +60,17 @@ internal static class LauncherStartupMonitor
                 var timer = Stopwatch.StartNew();
                 while (pending.Count != 0 && timer.Elapsed < startupInterval)
                 {
-                    Poll(pending, issues);
+                    Poll(pending, failures);
                     if (pending.Count != 0)
                         Thread.Sleep(50);
                 }
-                Poll(pending, issues);
+                Poll(pending, failures);
                 if (pending.Count == 0)
                     break;
                 if (!keepWaiting(pending.Count))
                 {
-                    issues.Add(new(LauncherStartupKind.Slow, pending.Count == 1
-                        ? "Launcher hasn’t finished starting." : $"{pending.Count} Launcher instances haven’t finished starting."));
+                    slow = new(LauncherStartupKind.Slow, pending.Count == 1
+                        ? "Launcher hasn’t finished starting." : $"{pending.Count} Launcher instances haven’t finished starting.");
                     break;
                 }
             }
@@ -79,11 +81,17 @@ internal static class LauncherStartupMonitor
                 launch.Dispose();
         }
 
+        var issues = failures.OfType<LauncherStartupIssue>().ToList();
+        if (slow is not null)
+            issues.Add(slow);
         if (issues.Count == 0)
             return null;
         var kind = issues.Any(issue => issue.Kind == LauncherStartupKind.Failed) ? LauncherStartupKind.Failed :
-            issues.Any(issue => issue.Kind == LauncherStartupKind.Slow) ? LauncherStartupKind.Slow : LauncherStartupKind.Settings;
-        return new(kind, string.Join("\n\n", issues.Select(issue => issue.Detail).Distinct()));
+            slow is not null ? LauncherStartupKind.Slow : LauncherStartupKind.Settings;
+        var paths = issues.SelectMany(issue => issue.SettingsPaths ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var retry = slow is null ? argumentsList.Where((_, index) => failures[index] is not null).ToArray() : null;
+        return new(kind, string.Join("\n\n", issues.Select(issue => issue.Detail).Distinct()),
+            paths.Length == 0 ? null : paths, retry);
     }
 
     private static LauncherStartupIssue Unverified() =>
@@ -104,7 +112,7 @@ internal static class LauncherStartupMonitor
         }) == wait;
     }
 
-    private static void Poll(List<Launch> pending, List<LauncherStartupIssue> issues)
+    private static void Poll(List<Launch> pending, LauncherStartupIssue?[] failures)
     {
         for (int index = pending.Count - 1; index >= 0; index--)
         {
@@ -115,7 +123,7 @@ internal static class LauncherStartupMonitor
                 if (!exited)
                     continue;
                 uint? exitCode = GetExitCodeProcess(launch.Process, out uint code) ? code : null;
-                issues.Add(ClassifyExit(launch.ReadDiagnostic(), exitCode));
+                failures[launch.Index] = ClassifyExit(launch.ReadDiagnostic(), exitCode);
             }
             pending.RemoveAt(index);
             launch.Dispose();
@@ -126,19 +134,53 @@ internal static class LauncherStartupMonitor
     {
         const string settings = "settings\n", startup = "startup\n";
         if (diagnostic.StartsWith(settings, StringComparison.Ordinal) && diagnostic.Length > settings.Length)
-            return new(LauncherStartupKind.Settings, diagnostic[settings.Length..]);
+        {
+            const string filePrefix = "Settings file: ";
+            string detail = diagnostic[settings.Length..];
+            int separator = detail.IndexOf("\n\n", StringComparison.Ordinal);
+            if (detail.StartsWith(filePrefix, StringComparison.Ordinal) && separator > filePrefix.Length &&
+                separator + 2 < detail.Length)
+            {
+                string? path = GetEditableSettingsPath(detail[filePrefix.Length..separator]);
+                if (path is not null)
+                    return new(LauncherStartupKind.Settings, detail[(separator + 2)..], SettingsPaths: [path]);
+            }
+            return new(LauncherStartupKind.Settings, detail);
+        }
         if (diagnostic.StartsWith(startup, StringComparison.Ordinal) && diagnostic.Length > startup.Length)
             return new(LauncherStartupKind.Failed, diagnostic[startup.Length..]);
         return new(LauncherStartupKind.Failed, exitCode is { } code
             ? $"Launcher exited before it was ready (exit code {code})." : "Launcher exited before it was ready.");
     }
 
-    private sealed class Launch(SafeFileHandle process, SafeFileHandle ready, SafeFileHandle errorRead) : IDisposable
+    internal static string? GetEditableSettingsPath(string path)
+    {
+        // Use a normal drive-qualified filename. Extended/device paths, UNC names,
+        // alternate streams and control characters cannot be editor targets here.
+        if (path.Length <= 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+            path.AsSpan(3).IndexOfAny("<>:\"/|?*") >= 0 || path.Any(char.IsControl))
+            return null;
+        try
+        {
+            string fullPath = Path.GetFullPath(path);
+            if (!string.Equals(fullPath, path, StringComparison.OrdinalIgnoreCase))
+                return null;
+            const FileAttributes unsupported = FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device;
+            return (File.GetAttributes(fullPath) & unsupported) == 0 ? fullPath : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private sealed class Launch(SafeFileHandle process, SafeFileHandle ready, SafeFileHandle errorRead, int index) : IDisposable
     {
         internal SafeFileHandle Process => process;
         internal SafeFileHandle Ready => ready;
+        internal int Index => index;
 
-        internal static Launch Start(string executable, string arguments)
+        internal static Launch Start(string executable, string arguments, int index)
         {
             var security = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Inherit = 1 };
             var ready = CreateEventW(ref security, true, false, null);
@@ -151,7 +193,7 @@ internal static class LauncherStartupMonitor
                 {
                     if (!SetHandleInformation(errorRead, 1, 0))
                         throw new Win32Exception();
-                    return new(StartChild(executable, arguments, ready, writer), ready, errorRead);
+                    return new(StartChild(executable, arguments, ready, writer), ready, errorRead, index);
                 }
             }
             catch

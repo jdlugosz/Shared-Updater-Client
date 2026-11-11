@@ -93,7 +93,7 @@ The watchdog reuses the readiness and diagnostic parts of Launcher's Restart han
 
 After an opted-in version change, the ordinary wizard returns the exact launch arguments and scope to Updater on Finish. Updater matches that plan to the transaction and independently verifies the registered executable against the receipt. It starts the requested instances in the same user session with a private readiness event and diagnostic pipe for each child. Launcher signals readiness when its dock has initialized and its main message pump handles the notification. A hidden drawer can still be ready.
 
-A typed settings failure shows **Launcher could not load its settings**, the diagnostic from Launcher, and guidance to correct the file and start Launcher again. This review omits the rollback action. Ordinary launches still show Launcher's own settings diagnostic.
+A typed settings failure shows **Launcher could not load its settings** and the diagnostic from Launcher. When Launcher identifies an editable settings file, **Edit** opens it in Notepad and leaves the review open. **Start again** closes the error dialog, re-verifies the same installation, and reruns the watchdog for the failed launch arguments. Ready drawers are left running. Another failure updates the review. Successful readiness opens **Is the update working?** for the same pending update. Ordinary launches still show Launcher's own settings diagnostic.
 
 An early exit shows **Launcher didn’t start**, including a startup diagnostic or exit code when available. After 15 seconds, **Launcher is taking longer to start** offers **Keep waiting** or **Review update**. Review leaves any slow instance running. These reviews can offer the existing verified rollback action when eligible. Rollback still requires confirmation and the scoped shutdown checks. A successful startup leads to **Is the update working?** so the user can evaluate the update.
 
@@ -101,7 +101,9 @@ A launch the user declined or a package without the handshake follows the existi
 
 ### Verified quick rollback
 
-**Is the update working?** and **Launcher Update History and Recovery** offer **Roll back…** with the target version for an eligible installation. Setup records a top-level `QuickRollback` marker with the exact `LastUpdate` transaction when the previous and incoming managed companion paths and SHA-256 digests agree, the installed companion bytes match, and no profile migration or other incompatible Setup changes are planned. The previous numbered executable must still match its receipt. An older receipt or changed companion files leave the catalog available for a normal reinstall.
+**Is the update working?** and **Launcher Update History and Recovery** offer **Revert to …** for verified quick rollback. Setup records a top-level `QuickRollback` marker with the exact `LastUpdate` transaction when the previous and incoming managed companion paths and SHA-256 digests agree, the installed companion bytes match, and no profile migration or other incompatible Setup changes are planned. The previous numbered executable must still match its receipt.
+
+When quick rollback is unavailable, **Revert to …** in the pending review opens the catalog and selects the previous version if exactly one compatible Launcher installer matches. The user chooses **Install…** and the original installation scope in Setup. The package follows normal download verification and Setup. An absent or ambiguous version leaves the list without a selection.
 
 Numbered Launcher packages currently stamp their version and build provenance into the bundled SVG Extractor. A change to that EXE counts as a companion change and needs the archive restore path below.
 
