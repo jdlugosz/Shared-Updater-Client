@@ -85,19 +85,19 @@ The catalog offers **Skip build** and **Allow build** for Launcher installers wh
 
 Prerelease Setup retains older executables. Registered Release Setup retains one verified previous executable when its numeric version and SHA-256 agree with the scoped update receipt. It keeps that file during a matching same-byte repair as well. **Keep this version** acknowledges the review. Cleanup of that retained file is a separate planned operation.
 
-### Proposed startup watchdog
+### Startup watchdog
 
-The Setup Finish page is the first chance to tell users where to recover later. When Setup has created the shortcut, it can say to search Start for **Launcher Update History and Recovery** if Launcher cannot open. The shortcut also covers failures after the first launch or after a user chose to leave Launcher stopped.
+Setup's Finish page shows a curved downward arrow and a Start search callout for **Launcher Update History and Recovery** when the scoped shortcut has a usable Updater target. The shortcut also covers failures after the first launch or after a user chose to leave Launcher stopped.
 
-Reuse the readiness and diagnostic parts of Launcher's Restart handshake, documented in the Launcher repository's `docs/windows-relaunch.md`. Restart keeps the original instance alive while the new one initializes. An update has already closed the original to replace its files, so its readiness check has no old-process exit to wait for.
+The watchdog reuses the readiness and diagnostic parts of Launcher's Restart handshake, documented in the Launcher repository's `docs/windows-relaunch.md`. An update has already closed the original instances to replace their files.
 
-For an opted-in update started by Updater, have the ordinary Setup wizard hand back the launch request on Finish. Setup already knows which instances it stopped, each instance's exact arguments, and whether the Start option is checked. Updater matches the request to the committed receipt and starts the verified installed executable in the same user session. Give each launched process a private readiness signal and error channel. Wait for readiness, an exit, or a deadline using the actual child process handle. Launcher signals readiness once its dock has initialized and its UI thread is responsive. An intentionally hidden drawer can still be ready.
+After an opted-in version change, the ordinary wizard returns the exact launch arguments and scope to Updater on Finish. Updater matches that plan to the transaction and independently verifies the registered executable against the receipt. It starts the requested instances in the same user session with a private readiness event and diagnostic pipe for each child. Launcher signals readiness when its dock has initialized and its main message pump handles the notification. A hidden drawer can still be ready.
 
-An early exit shows **Launcher didn’t start**, including a startup diagnostic or exit code when available. A timeout shows **Launcher is taking longer to start** and offers **Keep waiting**. Either result can offer the existing verified **Roll back…** action when eligible or **Browse packages…** for another package. Rollback still requires confirmation and the scoped shutdown checks. A successful startup leads to **Is the update working?** so the user can still evaluate the update.
+A typed settings failure shows **Launcher could not load its settings**, the diagnostic from Launcher, and guidance to correct the file and start Launcher again. This review omits the rollback action. Ordinary launches still show Launcher's own settings diagnostic.
 
-A launch the user declined or a package without the handshake follows the existing review flow. Standalone Setup can later reuse the launch monitor and present failures itself.
+An early exit shows **Launcher didn’t start**, including a startup diagnostic or exit code when available. After 15 seconds, **Launcher is taking longer to start** offers **Keep waiting** or **Review update**. Review leaves any slow instance running. These reviews can offer the existing verified rollback action when eligible. Rollback still requires confirmation and the scoped shutdown checks. A successful startup leads to **Is the update working?** so the user can evaluate the update.
 
-Verify the behavior on Win10 and Win11 for a ready launch, early exit, slow launch that becomes ready, a launch the user declined, and multiple restored instances with different configurations.
+A launch the user declined or a package without the handshake follows the existing review flow. Standalone Setup launches directly.
 
 ### Verified quick rollback
 

@@ -60,11 +60,12 @@ internal sealed class PackageBrowser : Form
     private bool closeAfterTransfer;
     private bool updaterHandoffAccepted;
     private LauncherUpdateReceipt? setupReview;
+    private LauncherStartupPlan? startupPlan;
     private bool setupRunning;
     private bool showUpdaterArtifacts;
     private LauncherSkipSnapshot? skips;
 
-    internal readonly record struct Outcome(bool UpdaterHandoffAccepted, LauncherUpdateReceipt? SetupReview);
+    internal readonly record struct Outcome(bool UpdaterHandoffAccepted, LauncherUpdateReceipt? SetupReview, LauncherStartupPlan? StartupPlan);
 
     internal static Outcome Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null,
@@ -75,7 +76,7 @@ internal sealed class PackageBrowser : Form
             BrowserPlacement.Attach(browser, about);
         browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
-        return new(browser.updaterHandoffAccepted, browser.setupReview);
+        return new(browser.updaterHandoffAccepted, browser.setupReview, browser.startupPlan);
     }
 
     private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
@@ -728,8 +729,9 @@ internal sealed class PackageBrowser : Form
         UpdateButtons();
         status.Text = $"Follow {feed.Title} Setup to install the update.";
         var attempt = await setup.RunAsync(applicationScope);
+        startupPlan = attempt?.Startup;
         setupReview = await Task.Run(() => LauncherRecovery.FindCommittedSetup(attempt));
-        if (setupReview is not null)
+        if (setupReview is not null || startupPlan is not null)
             closeAfterTransfer = true;
         status.Text = $"{feed.Title} Setup closed.";
     }

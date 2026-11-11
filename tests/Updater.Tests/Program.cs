@@ -9,8 +9,13 @@ using System.Xml.Linq;
 using Microsoft.Win32;
 using SharedUpdater;
 
+if (args is ["--update-ready", _, "--update-error", _, _])
+    return LauncherStartupTests.RunChild(args);
+
 var cases = new (string Name, Func<Task> Run)[]
 {
+    ("Launcher startup plans bind scope and preserve exact restart arguments", () => RunSync(LauncherStartupTests.VerifyPlan)),
+    ("The startup watchdog distinguishes readiness, settings, early exit, and slow startup", () => RunSync(LauncherStartupTests.VerifyProcess)),
     ("Atom fixture and optional extensions", () => RunSync(ReadFeed)),
     ("Updater titles use the short product name when it is available", () => RunSync(CheckUpdaterWindowTitles)),
     ("Atom rejects malformed or ambiguous feeds", () => RunSync(RejectInvalidFeeds)),

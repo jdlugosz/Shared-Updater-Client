@@ -10,7 +10,8 @@ internal static class Program
     internal enum UpdatePresentation { None, PackageList, ProductSetup }
     internal enum LauncherReviewCommand { None, Status, Reminder }
     internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false,
-        LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false, bool ReviewKept = false);
+        LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false, bool ReviewKept = false,
+        LauncherStartupPlan? StartupPlan = null);
 
     [STAThread]
     private static int Main(string[] args)
@@ -119,9 +120,20 @@ internal static class Program
         {
             bool automaticReminder = !manual && !resuming && scope is { } selected &&
                 LauncherReviewState.ObserveReminder(selected, DateTimeOffset.UtcNow);
-            return RunLauncherReview(manual, resuming, scope, LauncherRecovery.ShowPending,
+            LauncherStartupIssue? startupIssue = null;
+            return RunLauncherReview(manual, resuming, scope,
+                (selectedScope, receipt, automatic) => LauncherRecovery.ShowPending(selectedScope, receipt, automatic,
+                    receipt is null ? null : startupIssue),
                 (browseManually, afterSetup, selectedScope) =>
-                    Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null),
+                {
+                    var result = Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null);
+                    if (result.SetupReview is { } receipt)
+                        startupIssue = result.StartupPlan is { } plan ? LauncherStartupMonitor.Watch(receipt, plan) : null;
+                    else if (result.StartupPlan is { } startup && (startup.Scope is null || startup.Arguments.Length != 0))
+                        ShowError("Setup closed, but Updater couldn’t verify the installed Launcher. Open Launcher from Start to try it.",
+                            UpdaterWindowTitle.Launcher);
+                    return result;
+                },
                 skipInitialReview: recoveryTarget is not null, automaticReminder: automaticReminder, reminderOnly: reminderOnly);
         }
 
@@ -245,7 +257,7 @@ internal static class Program
         {
             var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
                 showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice, skips: skips);
-            return new(0, browser.UpdaterHandoffAccepted, browser.SetupReview);
+            return new(0, browser.UpdaterHandoffAccepted, browser.SetupReview, StartupPlan: browser.StartupPlan);
         }
         return new(0);
     }
@@ -268,7 +280,7 @@ internal static class Program
                 .GetAwaiter().GetResult();
             // Start the interactive installer on the Updater's STA thread.
             var attempt = setup.RunAsync(scope).GetAwaiter().GetResult();
-            return new(0, SetupReview: LauncherRecovery.FindCommittedSetup(attempt), AutomaticSetup: true);
+            return new(0, SetupReview: LauncherRecovery.FindCommittedSetup(attempt), AutomaticSetup: true, StartupPlan: attempt?.Startup);
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223)
         {

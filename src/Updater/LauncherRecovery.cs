@@ -21,7 +21,8 @@ internal static class LauncherRecovery
         Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine], pendingOnly: false).BrowseTarget;
 
     internal static ReviewAction ShowPending(InstallScope scope, LauncherUpdateReceipt? setupReceipt = null,
-        bool automatic = false) => Show([scope], pendingOnly: true, setupReceipt, automatic).Action;
+        bool automatic = false, LauncherStartupIssue? startupIssue = null) =>
+        Show([scope], pendingOnly: true, setupReceipt, automatic, startupIssue).Action;
 
     internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).IsPending;
 
@@ -53,7 +54,7 @@ internal static class LauncherRecovery
     }
 
     private static ReviewDialogResult Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
-        bool automatic = false)
+        bool automatic = false, LauncherStartupIssue? startupIssue = null)
     {
         string? notice = null;
         while (true)
@@ -67,9 +68,15 @@ internal static class LauncherRecovery
                 return new(ReviewAction.NotPending);
 
             bool showReview = pendingOnly && pending;
+            var issue = justUpdated ? startupIssue : null;
             string text = string.Join("\n\n", installations.Select(Describe));
             if (justUpdated && automatic)
                 text = $"An automatic check opened Launcher Setup.\n\n{text}";
+            if (issue is not null)
+            {
+                string guidance = issue.Kind == LauncherStartupKind.Settings ? "\n\nCorrect the settings file, then open Launcher again." : "";
+                text = $"{issue.Detail}{guidance}\n\n{text}";
+            }
             if (notice is not null)
                 text = $"{notice}\n\n{text}";
 
@@ -80,7 +87,14 @@ internal static class LauncherRecovery
             var page = new TaskDialogPage
             {
                 Caption = UpdaterWindowTitle.Launcher,
-                Heading = showReview ? "Is the update working?" : "Długosz Launcher recovery information",
+                Heading = issue?.Kind switch
+                {
+                    LauncherStartupKind.Settings => "Launcher could not load its settings",
+                    LauncherStartupKind.Failed => "Launcher didn’t start",
+                    LauncherStartupKind.Slow => "Launcher is taking longer to start",
+                    LauncherStartupKind.Unverified => "Check Launcher startup",
+                    _ => showReview ? "Is the update working?" : "Długosz Launcher recovery information"
+                },
                 Text = text,
                 Icon = recoveryIcon is null ? TaskDialogIcon.Information : null,
                 AllowCancel = true
@@ -102,16 +116,17 @@ internal static class LauncherRecovery
                 page.Text += "\n\nKeeping a version saves the decision for this Windows account.";
 
             var rollbacks = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
+            bool offerRollback = issue?.Kind is not (LauncherStartupKind.Settings or LauncherStartupKind.Unverified);
             foreach (var installation in installations)
             {
-                if (!installation.CanQuickRollback || installation.Receipt is not { } eligible)
+                if (!offerRollback || !installation.CanQuickRollback || installation.Receipt is not { } eligible)
                     continue;
                 string suffix = multipleReceipts ? $" ({ScopeName(installation.Scope)})" : "";
                 var rollback = new TaskDialogButton($"Roll back to {eligible.Previous.Version}…{suffix}");
                 page.Buttons.Add(rollback);
                 rollbacks.Add(rollback, eligible);
             }
-            if (rollbacks.Count == 0 && installations.Any(installation => installation.Receipt is not null))
+            if (offerRollback && rollbacks.Count == 0 && installations.Any(installation => installation.Receipt is not null))
                 page.Text += pendingOnly
                     ? "\n\nQuick rollback is unavailable. Use More options to install an older package."
                     : "\n\nQuick rollback is unavailable. Browse packages to install an older version.";
@@ -137,7 +152,7 @@ internal static class LauncherRecovery
             page.Buttons.Add(close);
             page.DefaultButton = close;
             DeferReminders(installations);
-            var choice = showReview ? ShowPostSetupReview(page, close, automatic, recoveryIcon) : TaskDialog.ShowDialog(page);
+            var choice = showReview ? ShowPostSetupReview(page, close, automatic, recoveryIcon, issue is null) : TaskDialog.ShowDialog(page);
             if (more is not null && choice == more)
                 return new(ReviewAction.MoreOptions);
             if (browse.TryGetValue(choice, out var targetChoice))
@@ -227,7 +242,8 @@ internal static class LauncherRecovery
         }
     }
 
-    private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic, Icon? recoveryIcon)
+    private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic,
+        Icon? recoveryIcon, bool canEvaluate)
     {
         // The topmost dialog is modal within the Updater process. Launcher can
         // still be used, and the dialog closes before browsing or opening Setup.
@@ -259,8 +275,9 @@ internal static class LauncherRecovery
         form.Controls.Add(layout);
         AddText(page.Heading, emphasis, SystemColors.WindowText);
         AddText(page.Text, messageFont, SystemColors.WindowText);
-        AddText("Feel free to keep this window open while you evaluate Długosz Launcher.", emphasis,
-            SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(0, 75, 145));
+        if (canEvaluate)
+            AddText("Feel free to keep this window open while you evaluate Długosz Launcher.", emphasis,
+                SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(0, 75, 145));
 
         var actions = new FlowLayoutPanel { AutoSize = true, MaximumSize = new Size(520, 0), Anchor = AnchorStyles.Right };
         layout.Controls.Add(actions);

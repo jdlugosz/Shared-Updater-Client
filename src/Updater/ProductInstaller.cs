@@ -15,7 +15,8 @@ internal static class ProductInstaller
     private const int MaximumEntries = 1024;
     private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
 
-    internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256, string? BuildId = null);
+    internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256, string? BuildId = null,
+        LauncherStartupPlan? Startup = null);
 
     internal static bool RequiresScope(Artifact artifact) =>
         artifact.Requirements.Count == 1 && artifact.Requirements[0] == ScopedSetupCapability;
@@ -99,8 +100,12 @@ internal static class ProductInstaller
                 // Only our private outer staging folder can contain this file.
                 // Older Setup scripts ignore it and still run normally.
                 attempt = new(Guid.NewGuid(), version, executableHash, buildId);
-                using var marker = File.Open(Path.Combine(payload.FullName, TransactionMarker), FileMode.CreateNew, FileAccess.Write);
-                marker.Write(Encoding.ASCII.GetBytes(attempt.TransactionId.ToString("N")));
+                byte[] transaction = Encoding.ASCII.GetBytes(attempt.TransactionId.ToString("N"));
+                foreach (string name in new[] { TransactionMarker, LauncherStartupPlan.RequestName })
+                {
+                    using var marker = File.Open(Path.Combine(payload.FullName, name), FileMode.CreateNew, FileAccess.Write);
+                    marker.Write(transaction);
+                }
             }
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
             {
@@ -115,7 +120,10 @@ internal static class ProductInstaller
             await setup.WaitForExitAsync().ConfigureAwait(false);
             if (setup.ExitCode != 0)
                 throw new UpdateException($"Setup exited with code {setup.ExitCode}.");
-            return attempt;
+            return attempt is null ? null : attempt with
+            {
+                Startup = LauncherStartupPlan.Read(payload.FullName, attempt.TransactionId)
+            };
         }
 
         public void Dispose() => DeleteWorkDirectory(work);
