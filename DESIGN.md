@@ -85,6 +85,20 @@ The catalog offers **Skip build** and **Allow build** for Launcher installers wh
 
 Prerelease Setup retains older executables. Registered Release Setup retains one verified previous executable when its numeric version and SHA-256 agree with the scoped update receipt. It keeps that file during a matching same-byte repair as well. **Keep this version** acknowledges the review. Cleanup of that retained file is a separate planned operation.
 
+### Proposed startup watchdog
+
+The Setup Finish page is the first chance to tell users where to recover later. When Setup has created the shortcut, it can say to search Start for **Launcher Update History and Recovery** if Launcher cannot open. The shortcut also covers failures after the first launch or after a user chose to leave Launcher stopped.
+
+Reuse the readiness and diagnostic parts of Launcher's Restart handshake, documented in the Launcher repository's `docs/windows-relaunch.md`. Restart keeps the original instance alive while the new one initializes. An update has already closed the original to replace its files, so its readiness check has no old-process exit to wait for.
+
+For an opted-in update started by Updater, have the ordinary Setup wizard hand back the launch request on Finish. Setup already knows which instances it stopped, each instance's exact arguments, and whether the Start option is checked. Updater matches the request to the committed receipt and starts the verified installed executable in the same user session. Give each launched process a private readiness signal and error channel. Wait for readiness, an exit, or a deadline using the actual child process handle. Launcher signals readiness once its dock has initialized and its UI thread is responsive. An intentionally hidden drawer can still be ready.
+
+An early exit shows **Launcher didn’t start**, including a startup diagnostic or exit code when available. A timeout shows **Launcher is taking longer to start** and offers **Keep waiting**. Either result can offer the existing verified **Roll back…** action when eligible or **Browse packages…** for another package. Rollback still requires confirmation and the scoped shutdown checks. A successful startup leads to **Is the update working?** so the user can still evaluate the update.
+
+A launch the user declined or a package without the handshake follows the existing review flow. Standalone Setup can later reuse the launch monitor and present failures itself.
+
+Verify the behavior on Win10 and Win11 for a ready launch, early exit, slow launch that becomes ready, a launch the user declined, and multiple restored instances with different configurations.
+
 ### Verified quick rollback
 
 **Is the update working?** and **Launcher Update History and Recovery** offer **Roll back…** with the target version for an eligible installation. Setup records a top-level `QuickRollback` marker with the exact `LastUpdate` transaction when the previous and incoming managed companion paths and SHA-256 digests agree, the installed companion bytes match, and no profile migration or other incompatible Setup changes are planned. The previous numbered executable must still match its receipt. An older receipt or changed companion files leave the catalog available for a normal reinstall.
