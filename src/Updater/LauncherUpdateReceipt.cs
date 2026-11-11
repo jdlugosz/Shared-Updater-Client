@@ -23,6 +23,8 @@ internal sealed record LauncherUpdateReceipt(
     Guid TransactionId, DateTimeOffset CommittedUtc, LauncherReceiptBuild Previous, LauncherReceiptBuild Current,
     LauncherRegisteredTarget Target, LauncherActiveState ActiveState);
 
+internal sealed record LauncherRollbackReceipt(Guid TransactionId, LauncherReceiptBuild Restored);
+
 // The installer receipt records a local transition. The reader compares it
 // with the registered installation and the active Launcher.exe bytes.
 internal static class LauncherUpdateReceiptReader
@@ -32,6 +34,7 @@ internal static class LauncherUpdateReceiptReader
     private const string ActiveName = "Launcher.exe";
     private const int MaximumManifestBytes = 1024 * 1024;
     private const int MaximumExecutableBytes = 256 * 1024 * 1024;
+    private const int MaximumRollbackFiles = 1024;
 
     internal static LauncherUpdateReceipt? Read(InstallScope scope)
     {
@@ -78,8 +81,11 @@ internal static class LauncherUpdateReceiptReader
         return new LauncherRegisteredTarget(scope, directory, sid, version);
     }
 
-    internal static LauncherUpdateReceipt? Read(LauncherRegisteredTarget target)
+    internal static LauncherUpdateReceipt? Read(LauncherRegisteredTarget target) => Read(target, false, out _);
+
+    internal static LauncherUpdateReceipt? Read(LauncherRegisteredTarget target, bool inspectRollback, out bool canRollback)
     {
+        canRollback = false;
         if ((target.Scope == InstallScope.User) != (target.UserSid.Length != 0) ||
             !TryNormalizeDirectory(target.Directory, out var directory) ||
             !TryReadVersion(target.DisplayVersion, out var registeredVersion))
@@ -87,30 +93,13 @@ internal static class LauncherUpdateReceiptReader
 
         try
         {
-            if (!IsRegularDirectoryChain(directory))
+            using var doc = ReadManifest(directory);
+            if (doc is null)
                 return null;
-            string path = Path.Combine(directory, ManifestName);
-            if (!IsRegularFile(path))
-                return null;
-            using var manifest = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            long length = manifest.Length;
-            if (length is <= 0 or > MaximumManifestBytes)
-                return null;
-            var bytes = new byte[(int)length];
-            manifest.ReadExactly(bytes);
-            if (manifest.ReadByte() != -1)
-                return null;
-            using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
             var root = doc.RootElement;
-            if (!UniqueProperties(root) || !IsSchemaOne(root) ||
-                GetString(root, "InstallScope") != ScopeName(target.Scope) ||
-                GetString(root, "InstallUserSid") != target.UserSid ||
-                GetString(root, "AliasKind") is not ("HardLink" or "Copy") ||
+            if (!ManifestMatchesInstallation(root, target) ||
                 !root.TryGetProperty("LastUpdate", out var update) || !UniqueProperties(update, count: 5) ||
-                !IsSchemaOne(update) ||
-                GetString(update, "TransactionId") is not string transactionText ||
-                !Guid.TryParseExact(transactionText, "N", out var transaction) || transaction == Guid.Empty ||
-                transactionText != transaction.ToString("N") ||
+                !IsSchemaOne(update) || !TryReadTransaction(update, out Guid transaction) ||
                 !DateTimeOffset.TryParseExact(GetString(update, "CommittedUtc"), "O", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var committedUtc) || committedUtc.Offset != TimeSpan.Zero ||
                 !ReadBuild(update, "Previous", out var previous, out var previousVersion) ||
@@ -119,13 +108,125 @@ internal static class LauncherUpdateReceiptReader
                 currentVersion != registeredVersion || !ManifestAgrees(root, current))
                 return null;
 
-            return new LauncherUpdateReceipt(transaction, committedUtc, previous, current, target with { Directory = directory },
+            var receipt = new LauncherUpdateReceipt(transaction, committedUtc, previous, current, target with { Directory = directory },
                 InspectExecutable(Path.Combine(directory, ActiveName), current.Sha256));
+            if (inspectRollback)
+                canRollback = CanQuickRollback(root, receipt);
+            return receipt;
         }
         catch (Exception error) when (IsReadFailure(error) || error is JsonException)
         {
             return null;
         }
+    }
+
+    internal static LauncherRollbackReceipt? ReadLastRollback(LauncherRegisteredTarget target)
+    {
+        if ((target.Scope == InstallScope.User) != (target.UserSid.Length != 0) ||
+            !TryNormalizeDirectory(target.Directory, out string directory) ||
+            !TryReadVersion(target.DisplayVersion, out var registeredVersion))
+            return null;
+        try
+        {
+            using var doc = ReadManifest(directory);
+            if (doc is null)
+                return null;
+            var root = doc.RootElement;
+            if (!ManifestMatchesInstallation(root, target) || root.TryGetProperty("LastUpdate", out _) ||
+                root.TryGetProperty("QuickRollback", out _) || !root.TryGetProperty("LastRollback", out var rollback) ||
+                !UniqueProperties(rollback, count: 3) || !IsSchemaOne(rollback) ||
+                !TryReadTransaction(rollback, out Guid transaction) ||
+                !ReadBuild(rollback, "Restored", out var restored, out var version) || version != registeredVersion ||
+                !ManifestAgrees(root, restored) ||
+                InspectExecutable(Path.Combine(directory, ActiveName), restored.Sha256) != LauncherActiveState.MatchesReceipt ||
+                InspectExecutable(Path.Combine(directory, $"Launcher-R{restored.Version}.exe"), restored.Sha256) != LauncherActiveState.MatchesReceipt)
+                return null;
+            return new(transaction, restored);
+        }
+        catch (Exception error) when (IsReadFailure(error) || error is JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool CanQuickRollback(JsonElement root, LauncherUpdateReceipt receipt)
+    {
+        try
+        {
+            string previousName = $"Launcher-R{receipt.Previous.Version}.exe";
+            if (receipt.ActiveState != LauncherActiveState.MatchesReceipt ||
+                !root.TryGetProperty("QuickRollback", out var proof) || !UniqueProperties(proof, count: 2) ||
+                !IsSchemaOne(proof) || !TryReadTransaction(proof, out Guid transaction) || transaction != receipt.TransactionId ||
+                !LauncherMaintenanceTrust.IsTrusted(receipt.Target, ActiveName, previousName))
+                return false;
+
+            var files = root.GetProperty("Files");
+            if (files.GetArrayLength() > MaximumRollbackFiles)
+                return false;
+            string directory = receipt.Target.Directory;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in files.EnumerateArray())
+            {
+                // ManifestAgrees already checked the entry shape and uniqueness.
+                string name = file.GetProperty("RelativePath").GetString()!;
+                if (name.Equals(previousName, StringComparison.OrdinalIgnoreCase) ||
+                    GetManagedPath(directory, name) is not { } path)
+                    return false;
+                names.Add(name);
+                if (!name.Equals(ActiveName, StringComparison.OrdinalIgnoreCase) &&
+                    InspectExecutable(path, file.GetProperty("Sha256").GetString()!) != LauncherActiveState.MatchesReceipt)
+                    return false;
+            }
+            return LauncherMaintenanceTrust.RequiredFiles.All(names.Contains) &&
+                InspectExecutable(Path.Combine(directory, previousName), receipt.Previous.Sha256) == LauncherActiveState.MatchesReceipt;
+        }
+        catch (Exception error) when (IsReadFailure(error))
+        {
+            // An unavailable companion file limits quick rollback while keeping the receipt visible.
+            return false;
+        }
+    }
+
+    private static string? GetManagedPath(string directory, string relativePath)
+    {
+        var parts = relativePath.Split('\\');
+        for (int index = 0; index < parts.Length; index++)
+        {
+            var part = parts[index];
+            if (!ProductInstaller.SafePathComponent(part))
+                return null;
+            directory = Path.Combine(directory, part);
+            if (index < parts.Length - 1 && !IsRegularDirectory(directory))
+                return null;
+        }
+        return directory;
+    }
+
+    private static JsonDocument? ReadManifest(string directory)
+    {
+        if (!IsRegularDirectoryChain(directory))
+            return null;
+        string path = Path.Combine(directory, ManifestName);
+        if (!IsRegularFile(path))
+            return null;
+        using var manifest = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        long length = manifest.Length;
+        if (length is <= 0 or > MaximumManifestBytes)
+            return null;
+        var bytes = new byte[(int)length];
+        manifest.ReadExactly(bytes);
+        return manifest.ReadByte() == -1 ? JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 }) : null;
+    }
+
+    private static bool ManifestMatchesInstallation(JsonElement root, LauncherRegisteredTarget target) =>
+        UniqueProperties(root) && IsSchemaOne(root) && GetString(root, "InstallScope") == ScopeName(target.Scope) &&
+        GetString(root, "InstallUserSid") == target.UserSid && GetString(root, "AliasKind") is "HardLink" or "Copy";
+
+    private static bool TryReadTransaction(JsonElement value, out Guid transaction)
+    {
+        transaction = Guid.Empty;
+        return GetString(value, "TransactionId") is string text && Guid.TryParseExact(text, "N", out transaction) &&
+            transaction != Guid.Empty && text == transaction.ToString("N");
     }
 
     internal static string? FindArtworkExecutable(LauncherRegisteredTarget target, LauncherReceiptBuild? retained = null)

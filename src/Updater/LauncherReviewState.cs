@@ -120,6 +120,26 @@ internal static class LauncherReviewState
         }
     }
 
+    // The rollback coordinator owns the same gate as Keep and DeferReminder.
+    internal static void ClearReminderAfterRollback(LauncherUpdateReceipt receipt)
+    {
+        try
+        {
+            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+            using var launcher = user.OpenSubKey(LauncherKey, writable: true);
+            string name = ReminderName(receipt.Target.Scope);
+            if (launcher is null || ReadReminder(launcher, name) is not string saved)
+                return;
+            int separator = saved.IndexOf('|');
+            if (separator > 0 && SameToken(saved[(separator + 1)..], Token(receipt)))
+                launcher.DeleteValue(name, throwOnMissingValue: false);
+        }
+        catch (Exception error) when (IsReminderStateFailure(error))
+        {
+            // The restored installation no longer has a pending receipt.
+        }
+    }
+
     internal static long NextReminderFileTime(LauncherUpdateReceipt receipt, string? saved, DateTimeOffset now)
     {
         int separator = saved?.IndexOf('|') ?? -1;
@@ -150,7 +170,7 @@ internal static class LauncherReviewState
 
     private static string ValueName(InstallScope scope) => scope == InstallScope.User ? "JustMe" : "AllUsers";
 
-    private static string Token(LauncherUpdateReceipt receipt) =>
+    internal static string Token(LauncherUpdateReceipt receipt) =>
         $"2|{ValueName(receipt.Target.Scope)}|{receipt.TransactionId:N}|{receipt.CommittedUtc.UtcTicks}|" +
         $"{receipt.Previous.Sha256}|{receipt.Current.Sha256}|" +
         $"{receipt.Target.UserSid}|{receipt.Target.Directory}";

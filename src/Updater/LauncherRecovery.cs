@@ -9,7 +9,7 @@ internal static class LauncherRecovery
     internal enum ReviewAction { NotPending, Finished, MoreOptions, Kept }
 
     internal sealed record Installation(InstallScope Scope, LauncherRegisteredTarget? Target, LauncherUpdateReceipt? Receipt,
-        bool? Kept)
+        bool? Kept, bool CanQuickRollback = false, LauncherRollbackReceipt? LastRollback = null)
     {
         // Protect a receipt until the current account's Keep decision can be confirmed.
         internal bool IsPending => Receipt is not null && Kept != true;
@@ -25,10 +25,16 @@ internal static class LauncherRecovery
 
     internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).IsPending;
 
-    internal static LauncherUpdateReceipt? FindCommittedSetup(ProductInstaller.SetupAttempt? attempt) => attempt is null
-        ? null
-        : FindCommittedSetup(attempt, LauncherUpdateReceiptReader.Read(InstallScope.User),
+    internal static LauncherUpdateReceipt? FindCommittedSetup(ProductInstaller.SetupAttempt? attempt)
+    {
+        if (attempt is null)
+            return null;
+        var receipt = FindCommittedSetup(attempt, LauncherUpdateReceiptReader.Read(InstallScope.User),
             LauncherUpdateReceiptReader.Read(InstallScope.Machine));
+        if (receipt is not null && attempt.BuildId is { } build)
+            LauncherInstalledBuild.Remember(receipt, build);
+        return receipt;
+    }
 
     internal static LauncherUpdateReceipt? FindCommittedSetup(ProductInstaller.SetupAttempt attempt,
         LauncherUpdateReceipt? personal, LauncherUpdateReceipt? machine)
@@ -52,7 +58,8 @@ internal static class LauncherRecovery
         string? notice = null;
         while (true)
         {
-            Installation[] installations = [.. scopes.Select(ReadInstallation)];
+            Installation[] installations = [.. scopes.Select(scope =>
+                ReadInstallation(scope, LauncherUpdateReceiptReader.ReadRegisteredTarget, inspectRollback: true))];
             bool pending = installations.Any(installation => installation.IsPending);
             bool justUpdated = setupReceipt is not null &&
                 installations.Any(installation => installation.IsPending && installation.Receipt == setupReceipt);
@@ -94,6 +101,21 @@ internal static class LauncherRecovery
             if (choices.Count != 0)
                 page.Text += "\n\nKeeping a version saves the decision for this Windows account.";
 
+            var rollbacks = new Dictionary<TaskDialogButton, LauncherUpdateReceipt>();
+            foreach (var installation in installations)
+            {
+                if (!installation.CanQuickRollback || installation.Receipt is not { } eligible)
+                    continue;
+                string suffix = multipleReceipts ? $" ({ScopeName(installation.Scope)})" : "";
+                var rollback = new TaskDialogButton($"Roll back to {eligible.Previous.Version}…{suffix}");
+                page.Buttons.Add(rollback);
+                rollbacks.Add(rollback, eligible);
+            }
+            if (rollbacks.Count == 0 && installations.Any(installation => installation.Receipt is not null))
+                page.Text += pendingOnly
+                    ? "\n\nQuick rollback is unavailable. Use More options to install an older package."
+                    : "\n\nQuick rollback is unavailable. Browse packages to install an older version.";
+
             var browse = new Dictionary<TaskDialogButton, LauncherRegisteredTarget>();
             if (!pendingOnly)
             {
@@ -120,6 +142,21 @@ internal static class LauncherRecovery
                 return new(ReviewAction.MoreOptions);
             if (browse.TryGetValue(choice, out var targetChoice))
                 return new(ReviewAction.Finished, targetChoice);
+            if (rollbacks.TryGetValue(choice, out var rollbackReceipt))
+            {
+                if (!ConfirmRollback(rollbackReceipt))
+                    continue;
+                if (LauncherQuickRollback.TryRun(rollbackReceipt, suiteLockHeld: pendingOnly, out string outcome, out bool offerCatalog))
+                {
+                    if (ShowRollbackResult(outcome, rollbackReceipt.Target, offerCatalog))
+                        return pendingOnly
+                            ? new(ReviewAction.MoreOptions)
+                            : new(ReviewAction.Finished, rollbackReceipt.Target);
+                    return new(ReviewAction.Finished);
+                }
+                notice = outcome;
+                continue;
+            }
             if (!choices.TryGetValue(choice, out var receipt))
             {
                 // A user may leave the review open while evaluating Launcher.
@@ -139,6 +176,46 @@ internal static class LauncherRecovery
                 notice = "Could not save the decision for this Windows account. You can try again or review later.";
             }
         }
+    }
+
+    private static bool ConfirmRollback(LauncherUpdateReceipt receipt)
+    {
+        var confirm = new TaskDialogButton("Roll back");
+        var cancel = TaskDialogButton.Cancel;
+        var page = new TaskDialogPage
+        {
+            Caption = "Długosz Launcher",
+            Heading = $"Roll back to Launcher {receipt.Previous.Version}?",
+            Text = $"{ScopeName(receipt.Target.Scope)}\n{receipt.Target.Directory}\n\n" +
+                "Setup will close any running copies in this installation and restore the previous executable. " +
+                "Your profile and companion files will stay in place.",
+            AllowCancel = true,
+            DefaultButton = cancel
+        };
+        page.Buttons.Add(confirm);
+        page.Buttons.Add(cancel);
+        return TaskDialog.ShowDialog(page) == confirm;
+    }
+
+    private static bool ShowRollbackResult(string outcome, LauncherRegisteredTarget target, bool offerCatalog)
+    {
+        using var icon = LauncherRecoveryIcon.Load(target, receipt: null);
+        var page = new TaskDialogPage
+        {
+            Caption = "Długosz Launcher",
+            Heading = "Rollback complete",
+            Text = outcome,
+            AllowCancel = true
+        };
+        if (icon is not null)
+            page.Created += (_, _) => LauncherRecoveryIcon.SetWindowIcon(page.BoundDialog!.Handle, icon);
+        var browse = new TaskDialogButton("Browse packages…");
+        var close = TaskDialogButton.Close;
+        if (offerCatalog)
+            page.Buttons.Add(browse);
+        page.Buttons.Add(close);
+        page.DefaultButton = close;
+        return TaskDialog.ShowDialog(page) == browse;
     }
 
     private static void DeferReminders(Installation[] installations)
@@ -185,7 +262,7 @@ internal static class LauncherRecovery
         AddText("Feel free to keep this window open while you evaluate Długosz Launcher.", emphasis,
             SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(0, 75, 145));
 
-        var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right };
+        var actions = new FlowLayoutPanel { AutoSize = true, MaximumSize = new Size(520, 0), Anchor = AnchorStyles.Right };
         layout.Controls.Add(actions);
         var selection = close;
         foreach (var choice in page.Buttons)
@@ -241,7 +318,7 @@ internal static class LauncherRecovery
         ReadInstallation(scope, LauncherUpdateReceiptReader.ReadRegisteredTarget);
 
     internal static Installation ReadInstallation(InstallScope scope,
-        Func<InstallScope, LauncherRegisteredTarget?> readTarget)
+        Func<InstallScope, LauncherRegisteredTarget?> readTarget, bool inspectRollback = false)
     {
         LauncherRegisteredTarget? target;
         try { target = readTarget(scope); }
@@ -252,20 +329,24 @@ internal static class LauncherRecovery
 
         if (target is null || target.Scope != scope)
             return new(scope, null, null, null);
-        var receipt = LauncherUpdateReceiptReader.Read(target);
+        var receipt = LauncherUpdateReceiptReader.Read(target, inspectRollback, out bool canRollback);
         if (receipt is null)
-            return new(scope, target, null, null);
-        try { return new(scope, target, receipt, LauncherReviewState.IsKept(receipt)); }
-        catch (Exception error) when (IsSettingsFailure(error)) { return new(scope, target, receipt, null); }
+            return new(scope, target, null, null, LastRollback: inspectRollback ? LauncherUpdateReceiptReader.ReadLastRollback(target) : null);
+        try { return new(scope, target, receipt, LauncherReviewState.IsKept(receipt), canRollback); }
+        catch (Exception error) when (IsSettingsFailure(error)) { return new(scope, target, receipt, null, canRollback); }
     }
 
     private static string Describe(Installation installation)
     {
         string scopeName = ScopeName(installation.Scope);
         if (installation.Receipt is not { } receipt)
+        {
+            if (installation.Target is { } restored && installation.LastRollback is { } rollback)
+                return $"{scopeName}\n{restored.Directory}\nLauncher {rollback.Restored.Version} was restored by rollback.";
             return installation.Target is { } target
                 ? $"{scopeName}\n{target.Directory}\nRegistered version {target.DisplayVersion}.\nNo matching update receipt was found."
                 : $"{scopeName}\nNo matching update receipt was found.";
+        }
 
         string time = receipt.CommittedUtc.ToLocalTime().ToString("G", CultureInfo.CurrentCulture);
         string active = receipt.ActiveState switch

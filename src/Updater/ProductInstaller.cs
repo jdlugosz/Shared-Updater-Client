@@ -15,7 +15,7 @@ internal static class ProductInstaller
     private const int MaximumEntries = 1024;
     private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
 
-    internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256);
+    internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256, string? BuildId = null);
 
     internal static bool RequiresScope(Artifact artifact) =>
         artifact.Requirements.Count == 1 && artifact.Requirements[0] == ScopedSetupCapability;
@@ -65,7 +65,8 @@ internal static class ProductInstaller
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
-            return new PreparedSetup(work, payload, artifact.Version, executableHash, RequiresScope(artifact));
+            return new PreparedSetup(work, payload, artifact.Version, executableHash, RequiresScope(artifact),
+                executableHash is not null ? artifact.Build : null);
         }
         catch
         {
@@ -82,7 +83,7 @@ internal static class ProductInstaller
     }
 
     internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload, string version, string? executableHash,
-        bool requiresScope) : IDisposable
+        bool requiresScope, string? buildId = null) : IDisposable
     {
         internal async Task<SetupAttempt?> RunAsync(InstallScope? scope)
         {
@@ -97,7 +98,7 @@ internal static class ProductInstaller
             {
                 // Only our private outer staging folder can contain this file.
                 // Older Setup scripts ignore it and still run normally.
-                attempt = new(Guid.NewGuid(), version, executableHash);
+                attempt = new(Guid.NewGuid(), version, executableHash, buildId);
                 using var marker = File.Open(Path.Combine(payload.FullName, TransactionMarker), FileMode.CreateNew, FileAccess.Write);
                 marker.Write(Encoding.ASCII.GetBytes(attempt.TransactionId.ToString("N")));
             }
@@ -213,7 +214,7 @@ internal static class ProductInstaller
         Version.TryParse(text, out var version) && version.Major <= ushort.MaxValue &&
         version.Minor <= ushort.MaxValue && version.Build <= ushort.MaxValue && version.Revision <= ushort.MaxValue;
 
-    private static bool SafePathComponent(string name)
+    internal static bool SafePathComponent(string name)
     {
         if (name.Length == 0 || name[^1] is '.' or ' ' || name.IndexOfAny(InvalidNameCharacters) >= 0)
             return false;

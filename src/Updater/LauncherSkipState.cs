@@ -43,13 +43,16 @@ internal static class LauncherSkipState
         }
     }
 
-    internal static bool TrySet(LauncherRegisteredTarget expected, Artifact artifact, bool skipped)
+    internal static bool TrySet(LauncherRegisteredTarget expected, Artifact artifact, bool skipped) =>
+        artifact.Package == "launcher" && TrySetBuild(expected, artifact.Build, skipped);
+
+    internal static bool TrySetBuild(LauncherRegisteredTarget expected, string build, bool skipped)
     {
         using var gate = WindowsSettings.TryAcquire("launcher-skips");
         if (gate is null)
             throw new IOException("Another Launcher update window is saving its skip preference.");
 
-        return TrySet(expected, artifact, skipped, LauncherUpdateReceiptReader.ReadRegisteredTarget, create =>
+        return TrySetBuild(expected, build, skipped, LauncherUpdateReceiptReader.ReadRegisteredTarget, create =>
         {
             using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
             return create ? user.CreateSubKey(StateKey) : user.OpenSubKey(StateKey, writable: true);
@@ -57,9 +60,13 @@ internal static class LauncherSkipState
     }
 
     internal static bool TrySet(LauncherRegisteredTarget expected, Artifact artifact, bool skipped,
+        Func<InstallScope, LauncherRegisteredTarget?> readTarget, Func<bool, RegistryKey?> openStateForWrite) =>
+        artifact.Package == "launcher" && TrySetBuild(expected, artifact.Build, skipped, readTarget, openStateForWrite);
+
+    internal static bool TrySetBuild(LauncherRegisteredTarget expected, string build, bool skipped,
         Func<InstallScope, LauncherRegisteredTarget?> readTarget, Func<bool, RegistryKey?> openStateForWrite)
     {
-        if (artifact.Package != "launcher" || !Protocol.IsIdentifier(artifact.Build) ||
+        if (!Protocol.IsIdentifier(build) ||
             readTarget(expected.Scope) is not { } current || !expected.IsSameInstallation(current))
             return false;
 
@@ -71,7 +78,7 @@ internal static class LauncherSkipState
         // only leave a decision under the old identity if the target changed.
         string name = ValueName(current);
         var builds = ReadBuilds(state, name);
-        if (skipped ? builds.Add(artifact.Build) : builds.Remove(artifact.Build))
+        if (skipped ? builds.Add(build) : builds.Remove(build))
         {
             if (builds.Count == 0)
                 state.DeleteValue(name, throwOnMissingValue: false);
