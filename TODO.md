@@ -9,7 +9,7 @@
 - [x] Keep **Is the update working?** visible after an automatic update while another window has focus. Verified the fix in a Win10 1.1.0.27 to 1.1.0.33 upgrade with PowerShell retaining keyboard focus. Updater Client commit `351a191`.
 - [x] Publish the first recovery and startup-watchdog builds on development. Launcher 1.1.0.34 and Updater Client 1.0.20 were published together. The public Atom feed and both signed downloads matched staging.
 - [x] Compact Setup's Finish page and give the wizard its own taskbar identity and Launcher icon. The default Finish layout fit at 100%, 150%, and 200% scaling. Windows returned the assigned identity and icon from the wizard's window.
-- [ ] Publish the next paired Launcher and Updater Client development builds with the compact Finish page, review actions, and Notepad++ navigation.
+- [x] Publish Launcher 1.1.0.35 and Updater Client 1.0.21 on development with the compact Finish page, review actions, and Notepad++ navigation. The public feed and signed downloads matched staging, and the installed Updater selected both packages.
 - [ ] Verify the published Finish page and its visible taskbar icon on the desktop. From a settings failure, confirm that **Edit** opens the right file at the reported line and column in Notepad++ and that **Start again** returns to **Is the update working?** after the fix.
 
 ## Recovery and maintenance
