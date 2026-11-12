@@ -14,7 +14,10 @@ internal static class Program
         LauncherStartupPlan? StartupPlan = null);
 
     [STAThread]
-    private static int Main(string[] args)
+    private static int Main(string[] args) => Run(args, static () => new UpdateTransport());
+
+    // Each catalog check owns its transport, including checks after returning from review.
+    internal static int Run(string[] args, Func<UpdateTransport> createTransport)
     {
         if (args.FirstOrDefault() == UpdaterSelfInstall.WorkerArgument)
             return UpdaterSelfInstall.RunWorker(args);
@@ -47,7 +50,7 @@ internal static class Program
                 {
                     var revert = requested;
                     requested = null;
-                    return BrowseRecoveryCatalog(target, revert);
+                    return BrowseRecoveryCatalog(target, revert, createTransport);
                 });
         }
 
@@ -56,7 +59,7 @@ internal static class Program
             if (resuming)
                 UpdaterSelfInstall.CleanAfterResume();
             PackageStatus? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
-            return Run(suite, manual, scope, anchor, resuming, resumeNotice,
+            return Run(suite, manual, scope, anchor, resuming, resumeNotice, createTransport,
                 reminderOnly: reviewCommand == LauncherReviewCommand.Reminder).ExitCode;
         }
         catch (Exception ex) when (IsSettingsFailure(ex))
@@ -93,12 +96,13 @@ internal static class Program
         return 0;
     }
 
-    private static CheckResult BrowseRecoveryCatalog(LauncherRegisteredTarget target, LauncherRevertTarget? revert = null)
+    private static CheckResult BrowseRecoveryCatalog(LauncherRegisteredTarget target, LauncherRevertTarget? revert,
+        Func<UpdateTransport> createTransport)
     {
         try
         {
             return Run("launcher", manual: true, target.Scope, anchor: null, resuming: false, resumeNotice: null,
-                recoveryTarget: target, recoveryRevert: revert);
+                createTransport, recoveryTarget: target, recoveryRevert: revert);
         }
         catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception)
         {
@@ -107,7 +111,7 @@ internal static class Program
     }
 
     private static CheckResult Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming,
-        PackageStatus? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false,
+        PackageStatus? resumeNotice, Func<UpdateTransport> createTransport, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false,
         LauncherRevertTarget? recoveryRevert = null)
     {
         using var session = WindowsSettings.TryAcquire(suite);
@@ -137,7 +141,7 @@ internal static class Program
                 (browseManually, afterSetup, selectedScope) =>
                 {
                     var result = Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null,
-                        revert);
+                        createTransport, revert);
                     revert = null;
                     if (result.SetupReview is { } receipt)
                         startupIssue = result.StartupPlan is { } plan ? LauncherStartupMonitor.Watch(receipt, plan) : null;
@@ -163,7 +167,7 @@ internal static class Program
             }
         }
 
-        return Check(suite, manual, scope, anchor, resuming, resumeNotice);
+        return Check(suite, manual, scope, anchor, resuming, resumeNotice, createTransport);
     }
 
     internal static CheckResult RunLauncherReview(bool manual, bool resuming, InstallScope? scope,
@@ -219,21 +223,21 @@ internal static class Program
     }
 
     private static CheckResult Check(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, PackageStatus? resumeNotice, LauncherRevertTarget? revert = null)
+        bool resuming, PackageStatus? resumeNotice, Func<UpdateTransport> createTransport, LauncherRevertTarget? revert = null)
     {
-        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice, revert); }
+        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice, createTransport, revert); }
         catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual, suite)); }
     }
 
     private static CheckResult CheckCatalog(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, PackageStatus? resumeNotice, LauncherRevertTarget? revert)
+        bool resuming, PackageStatus? resumeNotice, Func<UpdateTransport> createTransport, LauncherRevertTarget? revert)
     {
         var settings = WindowsSettings.Read(suite, scope);
         if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
                 settings.AutomaticRetryAfterUtc, DateTimeOffset.UtcNow))
             return new(0);
 
-        using var transport = new UpdateTransport();
+        using var transport = createTransport();
         var installationId = WindowsSettings.GetInstallationId();
         AtomFeed feed;
         while (true)

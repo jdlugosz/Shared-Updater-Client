@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Updater.Tests" />
+    <InternalsVisibleTo Include="Updater.ArchiveRevert.Qa" />
   </ItemGroup>
   <ItemGroup Condition="'$(LauncherArchiveSigningCertificate)' != ''">
     <EmbeddedResource Include="$(LauncherArchiveSigningCertificate)" LogicalName="SharedUpdater.LauncherArchiveSigner.cer" />

@@ -26,6 +26,8 @@ Either command accepts `--scope user` or `--scope machine` to select the suite r
 
 The tests run offline using an Atom feed emitted by the server for its example catalog and controlled HTTP responses. See [DESIGN.md](DESIGN.md) for the integration contract, security model, and remaining milestones.
 
+The [archive Revert QA host](tests/Updater.ArchiveRevert.Qa/) is a separate Windows executable for exercising the full Launcher UI with signed test packages. It references the Updater project and supplies a fixture-backed HTTP handler at startup. The catalog parser, package verification, Setup handoff, and recovery code run from the referenced Updater assembly. The shipping Updater supplies its HTTPS transport at startup. Build the QA host with `LauncherArchiveSigningCertificate` set to the fixture’s public certificate, and place its Atom feed, ZIPs, and detached signatures in `qa-fixture` next to the executable. Run `Updater.ArchiveRevert.Qa.exe launcher --check --scope machine` in a disposable Windows VM.
+
 The list groups the application, Updater Client, and related downloads. The Status column identifies installed and older versions, recommended updates, and related files downloaded before. Related downloads can be saved again. After a verified save the client records the artifact ID, SHA-256, and save details in the current user's `%LOCALAPPDATA%\Długosz\Updater\Downloads.jsonl`.
 
 A participating application such as TheaterClock can offer a signed scoped installer in the same catalog. **Install…** uses the scope supplied by the application, including when the user chooses an older archived build. The [installer contract](DESIGN.md#installing-packages) describes the ZIP layout and Setup arguments.

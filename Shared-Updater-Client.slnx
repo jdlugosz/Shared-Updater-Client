@@ -3,6 +3,7 @@
     <Project Path="src/Updater/Updater.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Updater.ArchiveRevert.Qa/Updater.ArchiveRevert.Qa.csproj" />
     <Project Path="tests/Updater.Tests/Updater.Tests.csproj" />
   </Folder>
 </Solution>
