@@ -450,25 +450,51 @@ internal static class UpdaterSelfInstall
 
     private static bool AnotherUpdaterRunning(string path, int exclude)
     {
+        const uint queryLimitedInformation = 0x1000;
+        const int invalidParameter = 87;
+        const uint stillActive = 259;
         var processes = Process.GetProcessesByName("Updater");
         try
         {
+            StringBuilder? image = null;
             foreach (var process in processes)
             {
-                if (process.Id == exclude || process.HasExited)
+                if (process.Id == exclude)
                     continue;
-                try
+
+                // Other products use Updater.exe too. Reading the image path only
+                // requires limited process access, even across sessions.
+                using var handle = OpenProcess(queryLimitedInformation, false, process.Id);
+                if (handle.IsInvalid)
                 {
-                    if (PathsMatch(process.MainModule?.FileName, path))
-                        return true;
+                    if (Marshal.GetLastPInvokeError() == invalidParameter)
+                        continue; // The enumerated process has already exited.
+                    return true; // Its image could be the installed Updater.
                 }
-                catch (InvalidOperationException) { } // The process exited between inspection calls.
-                catch (Win32Exception) { return true; } // An inaccessible Updater might be the same machine copy.
+
+                image ??= new StringBuilder(32768);
+                image.Clear();
+                uint length = (uint)image.Capacity;
+                if (QueryFullProcessImageNameW(handle, 0, image, ref length) && !PathsMatch(image.ToString(), path))
+                    continue;
+                if (!GetExitCodeProcess(handle, out uint exitCode) || exitCode == stillActive)
+                    return true;
             }
             return false;
         }
         finally { foreach (var process in processes) process.Dispose(); }
     }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, int id);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder name, ref uint size);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint exitCode);
 
     private sealed record Installation(InstallScope Scope, string Path, Version Version);
 
