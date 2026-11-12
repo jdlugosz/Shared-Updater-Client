@@ -19,6 +19,7 @@ internal static class UpdaterSelfInstall
     internal const string ResumeManualArgument = "--after-manual-updater-setup";
     private const string CleanupVariable = "DLUGOSZ_UPDATER_COMPLETED_STAGE";
     private const string ResultVariable = "DLUGOSZ_UPDATER_SETUP_RESULT";
+    private const string ResultDetailVariable = "DLUGOSZ_UPDATER_SETUP_DETAIL";
     private const string SetupProductName = "Shared Updater Client Setup";
     private const string SetupName = "UpdaterSetup.exe";
     private const string LeaseName = "worker.lock";
@@ -214,13 +215,23 @@ internal static class UpdaterSelfInstall
                 if (installation is null || installation.Version < previous || !PathsMatch(installation.Path, originalPath))
                     throw new UpdateException("Couldn’t find the installed Updater after closing it. Run Setup from the Updater information page.");
                 SetupResult result;
+                string? detail = null;
                 try
                 {
                     using var lease = File.Open(Path.Combine(stage, LeaseName), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                    result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual, anchor);
+                    result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual, anchor, out detail);
                 }
                 catch (Win32Exception error) when (IsSetupCanceled(error.NativeErrorCode)) { result = SetupResult.Canceled; }
-                catch (Exception error) when (IsHandoffError(error) || error is FormatException) { result = SetupResult.Failed; }
+                catch (Win32Exception error)
+                {
+                    result = SetupResult.Failed;
+                    detail = $"Windows reported error {error.NativeErrorCode} during Updater Setup.";
+                }
+                catch (Exception error) when (IsHandoffError(error) || error is FormatException)
+                {
+                    result = SetupResult.Failed;
+                    detail = $"The Updater Setup handoff failed (0x{error.HResult:X8}).";
+                }
 
                 var active = ReadInstallation(scope);
                 if (active is null || active.Version < previous || !PathsMatch(active.Path, originalPath))
@@ -228,7 +239,10 @@ internal static class UpdaterSelfInstall
                 var resume = ProcessCommand(active.Path, [.. resumeArguments]);
                 resume.Environment[CleanupVariable] = Path.GetFileName(stage);
                 if (manual)
+                {
                     resume.Environment[ResultVariable] = result.ToString();
+                    resume.Environment[ResultDetailVariable] = detail;
+                }
                 using var process = Process.Start(resume) ??
                     throw new UpdateException("Couldn’t reopen the Updater after Setup. Choose Check now in your app to try again.");
                 return result == SetupResult.Updated ? 0 : 1;
@@ -287,28 +301,43 @@ internal static class UpdaterSelfInstall
     internal static string? ReadResumeNotice()
     {
         string? result = Environment.GetEnvironmentVariable(ResultVariable);
+        string? detail = Environment.GetEnvironmentVariable(ResultDetailVariable);
         Environment.SetEnvironmentVariable(ResultVariable, null);
+        Environment.SetEnvironmentVariable(ResultDetailVariable, null);
         return result switch
         {
             nameof(SetupResult.Updated) => "Updater Client was upgraded.",
             nameof(SetupResult.Canceled) => "Updater Setup was canceled.",
-            nameof(SetupResult.Failed) => "Updater Setup couldn’t complete. Use Download… to save Setup or try again.",
+            nameof(SetupResult.Failed) => (detail is { Length: > 0 and <= 200 }
+                ? detail : "Updater Setup couldn’t complete.") + " Use Download… to save Setup or try again.",
             _ => null,
         };
     }
 
     private static SetupResult Install(string stage, Installation installed, Version previous, Version target, long size, byte[] digest,
-        bool manual, BrowserAnchor? anchor)
+        bool manual, BrowserAnchor? anchor, out string? detail)
     {
+        detail = null;
         var active = ReadInstallation(installed.Scope);
         if (active is null || !PathsMatch(active.Path, installed.Path) || active.Version != previous ||
-            AnotherScopeRegistered(installed.Scope) || AnotherUpdaterRunning(installed.Path, 0))
+            AnotherScopeRegistered(installed.Scope))
+        {
+            detail = "The installed Updater changed before Setup started.";
             return SetupResult.Failed;
+        }
+        if (AnotherUpdaterRunning(installed.Path, 0))
+        {
+            detail = "Another Updater process was running when Setup tried to start.";
+            return SetupResult.Failed;
+        }
 
         string setup = Path.Combine(stage, SetupName);
         using var file = File.Open(setup, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (!IsApprovedSetup(file, size, digest, target))
+        {
+            detail = "The staged Updater Setup no longer passes verification.";
             return SetupResult.Failed;
+        }
 
         // Only this private, still-locked copy has passed both the digest and signer checks.
         File.Delete(setup + ":Zone.Identifier");
@@ -318,7 +347,10 @@ internal static class UpdaterSelfInstall
             command.ArgumentList.Insert(0, "/passive");
         using var process = Process.Start(command);
         if (process is null)
+        {
+            detail = "Windows did not start Updater Setup.";
             return SetupResult.Failed;
+        }
         if (manual)
         {
             AllowSetForegroundWindow((uint)process.Id);
@@ -330,7 +362,12 @@ internal static class UpdaterSelfInstall
         if (process.ExitCode == 0 && replacement is not null && PathsMatch(replacement.Path, installed.Path) &&
             replacement.Version == target && replacement.Version > previous)
             return SetupResult.Updated;
-        return IsSetupCanceled(process.ExitCode) ? SetupResult.Canceled : SetupResult.Failed;
+        if (IsSetupCanceled(process.ExitCode))
+            return SetupResult.Canceled;
+        detail = process.ExitCode == 0
+            ? "Setup exited successfully, but the installed Updater version could not be verified."
+            : $"Updater Setup exited with error 0x{process.ExitCode:X8}.";
+        return SetupResult.Failed;
     }
 
     // Burn can return a Win32 status directly or as an HRESULT.
