@@ -33,7 +33,6 @@
 ## Launcher proposals
 
 - [ ] Make a normal launch with no arguments reveal the existing default drawer for the same user, session, and installation. Slide it out on its current tab, including after **Hide**, or start it if none exists. Handle simultaneous launches and preserve the Restart and Setup relaunch behavior. An explicit configuration path continues to open a separate drawer, with separate runtime settings for each configuration.
-- [ ] Confirm how default activation should behave across Task View virtual desktops. The proposed behavior is to indicate that the default drawer is on another desktop and leave it there. Launches with an explicit configuration can open a drawer on the current desktop.
 
 ## Launcher logging
 
@@ -45,3 +44,7 @@
 - [x] Show a bold **Updater Client update available** link beside **ⓘ** when a newer eligible build is offered and the section is collapsed. Selecting the link opens the section and selects the update.
 - [x] Launch Launcher Setup from **Install…** without opening a console.
 - [x] Record the last installed version change, review acknowledgement, and manually skipped builds. See [local storage](DESIGN.md#local-storage).
+
+## After the first Launcher release
+
+- [ ] Decide how default drawer activation should behave across Task View virtual desktops. The proposed behavior is to indicate that the default drawer is on another desktop and leave it there. Launches with an explicit configuration can open a drawer on the current desktop.
