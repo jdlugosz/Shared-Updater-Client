@@ -7,7 +7,10 @@
 - [x] Verify the Win10 **All users** upgrade and Apps & features uninstall with the revised Setup. Both common Start shortcuts opened, recovery worked with Launcher closed, and uninstall removed the owned shortcuts and registration while preserving the profile.
 - [x] Verify on Win10 that **More options** returns to the same post-update review after browsing and **Review later** leaves the decision pending.
 - [x] Keep **Is the update working?** visible after an automatic update while another window has focus. Verified the fix in a Win10 1.1.0.27 to 1.1.0.33 upgrade with PowerShell retaining keyboard focus. Updater Client commit `351a191`.
-- [ ] Package the revised Launcher Setup and Updater Client review changes in numbered development builds and verify both through the Updater catalog.
+- [x] Publish the first recovery and startup-watchdog builds on development. Launcher 1.1.0.34 and Updater Client 1.0.20 were published together. The public Atom feed and both signed downloads matched staging.
+- [x] Compact Setup's Finish page and give the wizard its own taskbar identity and Launcher icon. The default Finish layout fit at 100%, 150%, and 200% scaling. Windows returned the assigned identity and icon from the wizard's window.
+- [ ] Publish the next paired Launcher and Updater Client development builds with the compact Finish page, review actions, and Notepad++ navigation.
+- [ ] Verify the published Finish page and its visible taskbar icon on the desktop. From a settings failure, confirm that **Edit** opens the right file at the reported line and column in Notepad++ and that **Start again** returns to **Is the update working?** after the fix.
 
 ## Recovery and maintenance
 
@@ -19,6 +22,7 @@
 - [x] After a verified quick rollback, skip the rejected build when its exact catalog identity is available, then restart Launcher in the original user's session.
 - [x] Show users the Start recovery shortcut on Setup's Finish page. Monitor launches after Setup and distinguish settings failures, early exits, and slow startup. See [startup watchdog](DESIGN.md#startup-watchdog).
 - [x] Open an identified settings file from a failed startup review. Retry only failed launches and return to acceptance after successful readiness.
+- [x] Use the machine-wide App Paths registration for Notepad++ and pass the TOML parser's line and column when available. Fall back to Windows Notepad. Verified the command using a real Launcher parse error and the installed Notepad++ registration.
 - [ ] Verify the packaged startup watchdog on Windows 10 and 11. Cover readiness, invalid settings, early exit, a slow launch that becomes ready, declining Start, and multiple restored drawers with distinct configurations.
 - [ ] Record the exact signed archive identity and managed-file evidence. Restore from that verified archive when quick revert is unavailable, preserve the profile and user edits, and recover cleanly from interruption. Apply the same skip rule after verifying the restore. See [remaining recovery work](DESIGN.md#remaining-recovery-work).
 - [ ] Add scoped cleanup of the retained Release executable after acceptance, once the exact archive can be recovered from history.
