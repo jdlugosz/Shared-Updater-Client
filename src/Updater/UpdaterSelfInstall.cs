@@ -298,7 +298,7 @@ internal static class UpdaterSelfInstall
             Thread.Sleep(50);
     }
 
-    internal static string? ReadResumeNotice()
+    internal static PackageStatus? ReadResumeNotice()
     {
         string? result = Environment.GetEnvironmentVariable(ResultVariable);
         string? detail = Environment.GetEnvironmentVariable(ResultDetailVariable);
@@ -306,10 +306,10 @@ internal static class UpdaterSelfInstall
         Environment.SetEnvironmentVariable(ResultDetailVariable, null);
         return result switch
         {
-            nameof(SetupResult.Updated) => "Updater Client was upgraded.",
-            nameof(SetupResult.Canceled) => "Updater Setup was canceled.",
-            nameof(SetupResult.Failed) => (detail is { Length: > 0 and <= 200 }
-                ? detail : "Updater Setup couldn’t complete.") + " Use Download… to save Setup or try again.",
+            nameof(SetupResult.Updated) => new("Updater Client was upgraded.", PackageStatusKind.Success),
+            nameof(SetupResult.Canceled) => new("Updater Setup was canceled."),
+            nameof(SetupResult.Failed) => new((detail is { Length: > 0 and <= 200 }
+                ? detail : "Updater Setup couldn’t complete.") + " Use Download… to save Setup or try again.", PackageStatusKind.Error),
             _ => null,
         };
     }

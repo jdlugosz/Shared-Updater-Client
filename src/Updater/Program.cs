@@ -45,7 +45,7 @@ internal static class Program
         {
             if (resuming)
                 UpdaterSelfInstall.CleanAfterResume();
-            string? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
+            PackageStatus? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
             return Run(suite, manual, scope, anchor, resuming, resumeNotice,
                 reminderOnly: reviewCommand == LauncherReviewCommand.Reminder).ExitCode;
         }
@@ -97,7 +97,7 @@ internal static class Program
     }
 
     private static CheckResult Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming,
-        string? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false)
+        PackageStatus? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false)
     {
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
@@ -208,14 +208,14 @@ internal static class Program
     }
 
     private static CheckResult Check(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, string? resumeNotice, LauncherRevertTarget? revert = null)
+        bool resuming, PackageStatus? resumeNotice, LauncherRevertTarget? revert = null)
     {
         try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice, revert); }
         catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual, suite)); }
     }
 
     private static CheckResult CheckCatalog(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, string? resumeNotice, LauncherRevertTarget? revert)
+        bool resuming, PackageStatus? resumeNotice, LauncherRevertTarget? revert)
     {
         var settings = WindowsSettings.Read(suite, scope);
         if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
@@ -318,11 +318,11 @@ internal static class Program
         }
     }
 
-    private static bool RetryManualCheck(UpdateException failure, string? resumeNotice, string caption)
+    private static bool RetryManualCheck(UpdateException failure, PackageStatus? resumeNotice, string caption)
     {
         var retry = new TaskDialogButton("&Retry");
         var dismiss = new TaskDialogButton("&Dismiss");
-        string setupResult = resumeNotice is null ? "" : $"{resumeNotice}\n\n";
+        string setupResult = resumeNotice is null ? "" : $"{resumeNotice.Text}\n\n";
         return TaskDialog.ShowDialog(new TaskDialogPage
         {
             Caption = caption,

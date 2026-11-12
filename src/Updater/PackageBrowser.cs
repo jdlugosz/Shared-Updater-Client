@@ -55,7 +55,7 @@ internal sealed class PackageBrowser : Form
     private readonly Button install = new() { Text = "&Install…", AutoSize = true };
     private readonly Button skipBuild = new() { Text = "S&kip build", AutoSize = true };
     private readonly Button cancel = new() { Text = "&Cancel download", AutoSize = true, Enabled = false };
-    private readonly Label status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
+    private readonly PackageStatusLabel status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
     private CancellationTokenSource? transfer;
     private bool closeAfterTransfer;
     private bool updaterHandoffAccepted;
@@ -68,7 +68,7 @@ internal sealed class PackageBrowser : Form
     internal readonly record struct Outcome(bool UpdaterHandoffAccepted, LauncherUpdateReceipt? SetupReview, LauncherStartupPlan? StartupPlan);
 
     internal static Outcome Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
-        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null,
+        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, PackageStatus? resumeNotice = null,
         LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
     {
         using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice, skips, revertTarget);
@@ -80,7 +80,7 @@ internal sealed class PackageBrowser : Form
     }
 
     private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
-        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, string? resumeNotice = null,
+        InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, PackageStatus? resumeNotice = null,
         LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
     {
         this.transport = transport;
@@ -201,13 +201,15 @@ internal sealed class PackageBrowser : Form
         }
         if (revertTarget is not null)
         {
-            status.Text = revert is not null ? $"Choose Install… to open Setup for Launcher {revert.Version}." :
-                revertTarget.Archive is not null ? $"The previously installed Launcher {revertTarget.Version} archive is unavailable." :
-                ambiguous ? $"Several packages offer Launcher {revertTarget.Version}. Check their details before installing." :
-                $"No installable Launcher {revertTarget.Version} package is available for this installation.";
+            if (revert is not null)
+                status.Set($"Choose Install… to open Setup for Launcher {revert.Version}.");
+            else
+                status.Set(revertTarget.Archive is not null ? $"The previously installed Launcher {revertTarget.Version} archive is unavailable." :
+                    ambiguous ? $"Several packages offer Launcher {revertTarget.Version}. Check their details before installing." :
+                    $"No installable Launcher {revertTarget.Version} package is available for this installation.", PackageStatusKind.Error);
         }
         else if (resumeNotice is not null)
-            status.Text = resumeNotice;
+            status.Set(resumeNotice.Text, resumeNotice.Kind);
         UpdateButtons();
     }
 
@@ -514,13 +516,20 @@ internal sealed class PackageBrowser : Form
         var chosen = applicationChoice ?? updaterChoice;
         if (transfer is null)
         {
-            status.Text = packages.Items.Count == 0 ? "No packages are available." :
-                skips?.Status == LauncherSkipReadStatus.Unreadable ? "Couldn’t read which Launcher builds to skip." :
-                chosen is not null ? "Available updates are in bold." :
-                tracks.SelectedIndex < 0 && track?.EndsWith('*') == true ? $"{track} is no longer offered. Choose another track to resume updates." :
-                tracks.SelectedIndex < 0 && tracks.Items.Count > 0 ? "Choose a track to enable automatic application updates." :
-                historyReadFailed ? "Some download history couldn’t be read." :
-                "Select a package to see its information page or download it.";
+            if (packages.Items.Count == 0)
+                status.Set("No packages are available.");
+            else if (skips?.Status == LauncherSkipReadStatus.Unreadable)
+                status.Set("Couldn’t read which Launcher builds to skip.", PackageStatusKind.Error);
+            else if (chosen is not null)
+                status.Set("Available updates are in bold.");
+            else if (tracks.SelectedIndex < 0 && track?.EndsWith('*') == true)
+                status.Set($"{track} is no longer offered. Choose another track to resume updates.");
+            else if (tracks.SelectedIndex < 0 && tracks.Items.Count > 0)
+                status.Set("Choose a track to enable automatic application updates.");
+            else if (historyReadFailed)
+                status.Set("Some download history couldn’t be read.", PackageStatusKind.Error);
+            else
+                status.Set("Select a package to see its information page or download it.");
         }
         return chosen;
     }
@@ -540,7 +549,7 @@ internal sealed class PackageBrowser : Form
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
         {
             tracks.SelectedIndex = tracks.Items.IndexOf(track ?? UpdatePolicy.ReleaseTrack);
-            status.Text = "Couldn’t save the update track. The previous track is still selected.";
+            status.Set("Couldn’t save the update track. The previous track is still selected.", PackageStatusKind.Error);
         }
     }
 
@@ -559,13 +568,14 @@ internal sealed class PackageBrowser : Form
         {
             WindowsSettings.RecordCadenceDays(feed.Suite, track, days);
             cadenceDays = days;
-            status.Text = days == 0 ? "Automatic checks are off." :
-                days == 1 ? "Automatic checks are scheduled daily." : $"Automatic checks are scheduled every {days} days.";
+            status.Set(days == 0 ? "Automatic checks are off." :
+                days == 1 ? "Automatic checks are scheduled daily." : $"Automatic checks are scheduled every {days} days.",
+                PackageStatusKind.Success);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
         {
             DisplayCadence(cadenceDays);
-            status.Text = "Couldn’t save the automatic check interval.";
+            status.Set("Couldn’t save the automatic check interval.", PackageStatusKind.Error);
         }
     }
 
@@ -611,7 +621,7 @@ internal sealed class PackageBrowser : Form
         {
             if (!LauncherSkipState.TrySet(target, artifact, skip))
             {
-                status.Text = "Launcher’s installation changed. Reopen Check now to manage skipped builds.";
+                status.Set("Launcher’s installation changed. Reopen Check now to manage skipped builds.", PackageStatusKind.Error);
                 return;
             }
             skips = LauncherSkipState.Read(target.Scope);
@@ -619,12 +629,12 @@ internal sealed class PackageBrowser : Form
                 SelectPackage(selected);
             UpdateButtons();
             if (skips.Status == LauncherSkipReadStatus.Ready)
-                status.Text = skip ? $"Automatic updates will skip Launcher {artifact.Version}." :
-                    $"Cleared the automatic-update skip for Launcher {artifact.Version}.";
+                status.Set(skip ? $"Automatic updates will skip Launcher {artifact.Version}." :
+                    $"Cleared the automatic-update skip for Launcher {artifact.Version}.", PackageStatusKind.Success);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
         {
-            status.Text = "Couldn’t save the Launcher build preference.";
+            status.Set("Couldn’t save the Launcher build preference.", PackageStatusKind.Error);
         }
     }
 
@@ -638,7 +648,7 @@ internal sealed class PackageBrowser : Form
         }
         catch (Win32Exception)
         {
-            status.Text = "Windows couldn’t open the information page.";
+            status.Set("Windows couldn’t open the information page.", PackageStatusKind.Error);
         }
     }
 
@@ -677,19 +687,20 @@ internal sealed class PackageBrowser : Form
         transfer = cancellation;
         UpdateButtons();
         cancel.Focus();
-        status.Text = $"Downloading and verifying {artifact.DisplayTitle} {artifact.Version}…";
+        status.Set($"Downloading and verifying {artifact.DisplayTitle} {artifact.Version}…");
         try
         {
             if (destination is not null)
             {
                 await transport.DownloadAsync(artifact, destination, cancellation.Token);
-                status.Text = $"Verified and saved {Path.GetFileName(destination)}.";
+                string saved = $"Verified and saved {Path.GetFileName(destination)}.";
+                status.Set(saved, PackageStatusKind.Success);
                 string primary = registration?.Package ?? feed.Suite;
                 if (artifact.Package != primary && artifact.Package != UpdatePolicy.UpdaterPackage)
                 {
                     var completed = DateTimeOffset.UtcNow;
                     if (!await Task.Run(() => history.TryRecord(artifact, destination, completed)))
-                        status.Text += " Download history couldn’t be saved.";
+                        status.Set(saved + " Download history couldn’t be saved.", PackageStatusKind.Error);
                     if (RefreshPackages() is { } selection)
                         SelectPackage(selection);
                 }
@@ -699,7 +710,7 @@ internal sealed class PackageBrowser : Form
                 var progress = new Progress<string>(message =>
                 {
                     if (transfer == cancellation && !IsDisposed)
-                        status.Text = message;
+                        status.Set(message);
                 });
                 await UpdaterSelfInstall.StartManualAsync(artifact, transport, feed.Suite, applicationScope, anchor,
                     cancellation.Token, progress);
@@ -713,28 +724,34 @@ internal sealed class PackageBrowser : Form
         }
         catch (OperationCanceledException)
         {
-            status.Text = cancellation.IsCancellationRequested ? "Download canceled." : "The download timed out.";
+            if (cancellation.IsCancellationRequested)
+                status.Set("Download canceled.");
+            else
+                status.Set("The download timed out.", PackageStatusKind.Error);
         }
         catch (UpdateException error)
         {
-            status.Text = error.Message;
+            status.Set(error.Message, PackageStatusKind.Error);
         }
         catch (InvalidDataException)
         {
-            status.Text = "The installer archive couldn’t be opened safely.";
+            status.Set("The installer archive couldn’t be opened safely.", PackageStatusKind.Error);
         }
         catch (Win32Exception error)
         {
-            status.Text = error.NativeErrorCode == 1223 ? "Setup canceled." : "Windows couldn’t start Setup.";
+            if (error.NativeErrorCode == 1223)
+                status.Set("Setup canceled.");
+            else
+                status.Set("Windows couldn’t start Setup.", PackageStatusKind.Error);
         }
         catch (IOException)
         {
-            status.Text = installAfterDownload ? "Couldn’t prepare Setup. Check the temporary folder and try again." :
-                "The download couldn’t be saved. Check the destination and try again.";
+            status.Set(installAfterDownload ? "Couldn’t prepare Setup. Check the temporary folder and try again." :
+                "The download couldn’t be saved. Check the destination and try again.", PackageStatusKind.Error);
         }
         catch (UnauthorizedAccessException)
         {
-            status.Text = "Windows denied access to the destination. Choose a different folder.";
+            status.Set("Windows denied access to the destination. Choose a different folder.", PackageStatusKind.Error);
         }
         finally
         {
@@ -749,17 +766,17 @@ internal sealed class PackageBrowser : Form
     private async Task InstallPackageAsync(Artifact artifact, CancellationToken cancellationToken)
     {
         using var setup = await ProductInstaller.PrepareAsync(transport, artifact, cancellationToken,
-            () => status.Text = "Verifying the publisher and extracting Setup…");
+            () => status.Set("Verifying the publisher and extracting Setup…"));
         cancellationToken.ThrowIfCancellationRequested();
         setupRunning = true;
         UpdateButtons();
-        status.Text = $"Follow {feed.Title} Setup to install the update.";
+        status.Set($"Follow {feed.Title} Setup to install the update.");
         var attempt = await setup.RunAsync(applicationScope);
         startupPlan = attempt?.Startup;
         setupReview = await Task.Run(() => LauncherRecovery.FindCommittedSetup(attempt));
         if (setupReview is not null || startupPlan is not null)
             closeAfterTransfer = true;
-        status.Text = $"{feed.Title} Setup closed.";
+        status.Set($"{feed.Title} Setup closed.");
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
