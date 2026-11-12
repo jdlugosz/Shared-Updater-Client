@@ -10,7 +10,7 @@
 - [x] Publish the first recovery and startup-watchdog builds on development. Launcher 1.1.0.34 and Updater Client 1.0.20 were published together. The public Atom feed and both signed downloads matched staging.
 - [x] Compact Setup's Finish page and give the wizard its own taskbar identity and Launcher icon. The default Finish layout fit at 100%, 150%, and 200% scaling. Windows returned the assigned identity and icon from the wizard's window.
 - [x] Publish Launcher 1.1.0.35 and Updater Client 1.0.21 on development with the compact Finish page, review actions, and Notepad++ navigation. The public feed and signed downloads matched staging, and the installed Updater selected both packages.
-- [x] Publish Updater Client 1.0.22 on development with the self-update process checks and status markers. The signed Setup and public Atom feed matched staging, and installed Updater 1.0.21 offered **Install…** for 1.0.22.
+- [x] Publish Updater Client 1.0.22 on development with the self-update process checks and status markers. The signed Setup and public Atom feed matched staging. The in-app 1.0.21 to 1.0.22 upgrade kept the **All users** scope and reopened the catalog on 1.0.22.
 - [ ] Verify the published Finish page and its visible taskbar icon on the desktop. From a settings failure, confirm that **Edit** opens the right file at the reported line and column in Notepad++ and that **Start again** returns to **Is the update working?** after the fix.
 
 ## Recovery and maintenance
