@@ -325,7 +325,7 @@ internal static class UpdaterSelfInstall
             detail = "The installed Updater changed before Setup started.";
             return SetupResult.Failed;
         }
-        if (AnotherUpdaterRunning(installed.Path, 0))
+        if (!WaitForOtherUpdatersToClose(installed.Path))
         {
             detail = "Another Updater process was running when Setup tried to start.";
             return SetupResult.Failed;
@@ -432,6 +432,20 @@ internal static class UpdaterSelfInstall
             try { return process.StartTime.ToUniversalTime().Ticks != startTime || process.WaitForExit(30000); }
             catch (InvalidOperationException) { return true; }
         }
+    }
+
+    private static bool WaitForOtherUpdatersToClose(string path)
+    {
+        // Closing the catalog can reactivate the product's About dialog, which may
+        // start a short-lived Updater process to refresh its review status.
+        var elapsed = Stopwatch.StartNew();
+        while (AnotherUpdaterRunning(path, 0))
+        {
+            if (elapsed.Elapsed >= TimeSpan.FromSeconds(2))
+                return false;
+            Thread.Sleep(75);
+        }
+        return true;
     }
 
     private static bool AnotherUpdaterRunning(string path, int exclude)
