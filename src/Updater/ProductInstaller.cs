@@ -10,13 +10,13 @@ internal static class ProductInstaller
     internal const string ScopedSetupCapability = "scoped-product-setup";
     private const string EntryPoint = "Install.cmd";
     private const string TransactionMarker = ".launcher-updater-transaction";
-    private const int MaximumArchiveBytes = 64 * 1024 * 1024;
+    internal const int MaximumArchiveBytes = 64 * 1024 * 1024;
     private const int MaximumExpandedBytes = 256 * 1024 * 1024;
     private const int MaximumEntries = 1024;
     private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
 
     internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256, string? BuildId = null,
-        LauncherStartupPlan? Startup = null);
+        LauncherStartupPlan? Startup = null, LauncherArchiveIdentity? Archive = null);
 
     internal static bool RequiresScope(Artifact artifact) =>
         artifact.Requirements.Count == 1 && artifact.Requirements[0] == ScopedSetupCapability;
@@ -66,8 +66,8 @@ internal static class ProductInstaller
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
-            return new PreparedSetup(work, payload, artifact.Version, executableHash, RequiresScope(artifact),
-                executableHash is not null ? artifact.Build : null);
+            var identity = executableHash is not null ? LauncherArchiveIdentity.FromArtifact(artifact) : null;
+            return new PreparedSetup(work, payload, artifact.Version, executableHash, RequiresScope(artifact), identity);
         }
         catch
         {
@@ -84,7 +84,7 @@ internal static class ProductInstaller
     }
 
     internal sealed class PreparedSetup(DirectoryInfo work, DirectoryInfo payload, string version, string? executableHash,
-        bool requiresScope, string? buildId = null) : IDisposable
+        bool requiresScope, LauncherArchiveIdentity? archive = null) : IDisposable
     {
         internal async Task<SetupAttempt?> RunAsync(InstallScope? scope)
         {
@@ -99,7 +99,7 @@ internal static class ProductInstaller
             {
                 // Only our private outer staging folder can contain this file.
                 // Older Setup scripts ignore it and still run normally.
-                attempt = new(Guid.NewGuid(), version, executableHash, buildId);
+                attempt = new(Guid.NewGuid(), version, executableHash, archive?.Build, Archive: archive);
                 byte[] transaction = Encoding.ASCII.GetBytes(attempt.TransactionId.ToString("N"));
                 foreach (string name in new[] { TransactionMarker, LauncherStartupPlan.RequestName })
                 {

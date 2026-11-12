@@ -34,7 +34,7 @@ internal static class LauncherRecovery
         var receipt = FindCommittedSetup(attempt, LauncherUpdateReceiptReader.Read(InstallScope.User),
             LauncherUpdateReceiptReader.Read(InstallScope.Machine));
         if (receipt is not null && attempt.BuildId is { } build)
-            LauncherInstalledBuild.Remember(receipt, build);
+            LauncherInstalledBuild.Remember(receipt, build, attempt.Archive);
         return receipt;
     }
 

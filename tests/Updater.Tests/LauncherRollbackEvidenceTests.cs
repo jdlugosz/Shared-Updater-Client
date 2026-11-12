@@ -42,8 +42,32 @@ internal static class LauncherRollbackEvidenceTests
                 "An invalid ID or a stale Setup cannot overwrite the binding.");
             Require(LauncherInstalledBuild.Read(state, receipt) == "verified-build-34",
                 "Unverified attempts leave the last verified identity intact.");
+            var archive = new LauncherArchiveIdentity("verified-build-34", "windows-x64", 123, new string('E', 64));
+            Require(LauncherInstalledBuild.TryRemember(receipt, archive.Build, _ => receipt, Open, archive) &&
+                LauncherInstalledBuild.ReadPreviousArchive(state, receipt) is null,
+                "The first confirmed archive does not infer a previous archive by version.");
+            var next = new LauncherUpdateReceipt(Guid.NewGuid(), receipt.CommittedUtc.AddSeconds(1),
+                receipt.Current, new("1.1.0.35", new string('F', 64)), target with { DisplayVersion = "1.1.0.35" },
+                LauncherActiveState.MatchesReceipt);
+            var nextArchive = archive with { Build = "verified-build-35", Sha256 = new string('A', 64) };
+            Require(LauncherInstalledBuild.TryRemember(next, nextArchive.Build, _ => next, Open, nextArchive),
+                "A verified transition records its own archive.");
+            var previous = LauncherInstalledBuild.ReadPreviousArchive(state, next);
+            Require(previous == archive && LauncherInstalledBuild.ReadPreviousArchive(state, receipt) is null &&
+                LauncherInstalledBuild.ReadPreviousArchive(state, next with { TransactionId = Guid.NewGuid() }) is null,
+                "Only the matching new receipt can retrieve the previous archive.");
+            var url = new Uri("https://example.invalid/Launcher.zip");
+            var offered = new Artifact(url, "Launcher", "launcher", "installer", archive.Build, "1.1.0.34",
+                archive.Platform, url, url, "application/zip", archive.Size, Convert.FromHexString(archive.Sha256), [], []);
+            var substitute = offered with { Build = "other-build", Sha256 = new byte[32] };
+            var installed = new SuiteRegistration("launcher", next.Current.Version, nextArchive.Build);
+            Require(PackageBrowser.FindRevertArtifact(new("launcher", "test", [offered, substitute]),
+                    installed, next.Previous.Version, previous) == (offered, false) &&
+                PackageBrowser.FindRevertArtifact(new("launcher", "test", [substitute]),
+                    installed, next.Previous.Version, previous) == (null, false),
+                "Known provenance selects the exact archive and disallows a version-only substitute.");
             state!.SetValue("JustMe", new[] { "verified-build-34" }, RegistryValueKind.MultiString);
-            Require(LauncherInstalledBuild.Read(state, receipt) is null, "The binding must be a single string.");
+            Require(LauncherInstalledBuild.Read(state, next) is null, "The binding must be a single string.");
         }
         finally
         {

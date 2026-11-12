@@ -121,13 +121,13 @@ internal static class Program
             bool automaticReminder = !manual && !resuming && scope is { } selected &&
                 LauncherReviewState.ObserveReminder(selected, DateTimeOffset.UtcNow);
             LauncherStartupIssue? startupIssue = null;
-            string? revertVersion = null;
+            LauncherRevertTarget? revert = null;
             return RunLauncherReview(manual, resuming, scope, Review,
                 (browseManually, afterSetup, selectedScope) =>
                 {
                     var result = Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null,
-                        revertVersion);
-                    revertVersion = null;
+                        revert);
+                    revert = null;
                     if (result.SetupReview is { } receipt)
                         startupIssue = result.StartupPlan is { } plan ? LauncherStartupMonitor.Watch(receipt, plan) : null;
                     else if (result.StartupPlan is { } startup && (startup.Scope is null || startup.Arguments.Length != 0))
@@ -142,7 +142,7 @@ internal static class Program
                 while (true)
                 {
                     var action = LauncherRecovery.ShowPending(selectedScope, receipt, automatic, receipt is null ? null : startupIssue,
-                        previous => revertVersion = previous.Previous.Version);
+                        previous => revert = new(previous.Previous.Version, LauncherInstalledBuild.ReadPreviousArchive(previous)));
                     if (action != LauncherRecovery.ReviewAction.StartAgain || receipt is null ||
                         startupIssue?.RetryArguments is not { Length: > 0 } arguments)
                         return action;
@@ -208,14 +208,14 @@ internal static class Program
     }
 
     private static CheckResult Check(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, string? resumeNotice, string? revertVersion = null)
+        bool resuming, string? resumeNotice, LauncherRevertTarget? revert = null)
     {
-        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice, revertVersion); }
+        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice, revert); }
         catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual, suite)); }
     }
 
     private static CheckResult CheckCatalog(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
-        bool resuming, string? resumeNotice, string? revertVersion)
+        bool resuming, string? resumeNotice, LauncherRevertTarget? revert)
     {
         var settings = WindowsSettings.Read(suite, scope);
         if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
@@ -271,7 +271,7 @@ internal static class Program
         if (presentation == UpdatePresentation.PackageList)
         {
             var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
-                showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice, skips: skips, revertVersion: revertVersion);
+                showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice, skips: skips, revertTarget: revert);
             return new(0, browser.UpdaterHandoffAccepted, browser.SetupReview, StartupPlan: browser.StartupPlan);
         }
         return new(0);

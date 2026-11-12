@@ -103,7 +103,9 @@ A launch the user declined or a package without the handshake follows the existi
 
 **Is the update working?** and **Launcher Update History and Recovery** offer **Revert to …** for verified quick rollback. Setup records a top-level `QuickRollback` marker with the exact `LastUpdate` transaction when the previous and incoming managed companion paths and SHA-256 digests agree, the installed companion bytes match, and no profile migration or other incompatible Setup changes are planned. The previous numbered executable must still match its receipt.
 
-When quick rollback is unavailable, **Revert to …** in the pending review opens the catalog and selects the previous version if exactly one compatible Launcher installer matches. The user chooses **Install…** and the original installation scope in Setup. The package follows normal download verification and Setup. An absent or ambiguous version leaves the list without a selection.
+When quick rollback is unavailable, **Revert to …** in the pending review opens the catalog. After a confirmed catalog update, Updater records the exact current archive's build, platform, size, and SHA-256 under the per-user `InstalledBuild` key. It carries forward the prior archive only when its installation directory, scope, owner, and installed executable agree with the new receipt's previous build. The pending receipt binds that hint to the current transition.
+
+With a previous archive hint, the catalog selects only the exact matching installer. Without a hint, it selects a unique compatible previous version when offered. The user chooses **Install…** and the original installation scope in Setup. The package follows normal download verification and Setup. The hint supplies catalog selection only. Archive restoration and its independent maintenance checks are described below.
 
 Numbered Launcher packages currently stamp their version and build provenance into the bundled SVG Extractor. A change to that EXE counts as a companion change and needs the archive restore path below.
 

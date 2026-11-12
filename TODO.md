@@ -24,6 +24,7 @@
 - [x] Open an identified settings file from a failed startup review. Retry only failed launches and return to acceptance after successful readiness.
 - [x] Use the machine-wide App Paths registration for Notepad++ and pass the TOML parser's line and column when available. Fall back to Windows Notepad. Verified the command using a real Launcher parse error and the installed Notepad++ registration.
 - [ ] Verify the packaged startup watchdog on Windows 10 and 11. Cover readiness, invalid settings, early exit, a slow launch that becomes ready, declining Start, and multiple restored drawers with distinct configurations.
+- [x] Record the catalog archive identity for verified Updater-driven version changes. Prefer that exact prior archive when Revert opens the catalog and a matching prior record exists.
 - [ ] Record the exact signed archive identity and managed-file evidence. Restore from that verified archive when quick revert is unavailable, preserve the profile and user edits, and recover cleanly from interruption. Apply the same skip rule after verifying the restore. See [remaining recovery work](DESIGN.md#remaining-recovery-work).
 - [ ] Add scoped cleanup of the retained Release executable after acceptance, once the exact archive can be recovered from history.
 - [ ] Expose verified reinstall or repair, rollback, and explicit uninstall through a scoped Launcher maintenance chooser. Verify discovery in Start, Settings, and Control Panel on Windows 10 and 11. See [Windows maintenance entry points](DESIGN.md#windows-maintenance-entry-points).
