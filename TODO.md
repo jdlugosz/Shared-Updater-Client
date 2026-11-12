@@ -1,5 +1,10 @@
 # Shared Updater Client TODO
 
+## Next development publication
+
+- [ ] Publish a signed Updater Client build with archive Revert and a signed Launcher build with archive history and default-drawer activation. Validate the catalog and package signatures in staging before promoting them to production.
+- [ ] Verify Revert through the live development catalog once two consecutive Launcher packages carry signed archive metadata. Confirm that the client can retrieve both exact archives over HTTPS and restore the prior version. The Windows 10 VM already verified the restore itself using private fixtures.
+
 ## Launcher installer and Windows verification
 
 - [x] Put **Launcher** and **Launcher Update History and Recovery** under **Długosz** in Start. Keep the normal Launcher shortcut available regardless of the sign-in startup setting. Migrate the old recovery link using Unicode-safe shortcuts. Launcher commit `21ab25f`.
@@ -11,7 +16,7 @@
 - [x] Compact Setup's Finish page and give the wizard its own taskbar identity and Launcher icon. The default Finish layout fit at 100%, 150%, and 200% scaling. Windows returned the assigned identity and icon from the wizard's window.
 - [x] Publish Launcher 1.1.0.35 and Updater Client 1.0.21 on development with the compact Finish page, review actions, and Notepad++ navigation. The public feed and signed downloads matched staging, and the installed Updater selected both packages.
 - [x] Publish Updater Client 1.0.22 on development with the self-update process checks and status markers. The signed Setup and public Atom feed matched staging. The in-app 1.0.21 to 1.0.22 upgrade kept the **All users** scope and reopened the catalog on 1.0.22.
-- [ ] Verify the published Finish page and its visible taskbar icon on the desktop. From a settings failure, confirm that **Edit** opens the right file at the reported line and column in Notepad++ and that **Start again** returns to **Is the update working?** after the fix.
+- [ ] Verify the published Setup Finish page and its Launcher taskbar icon on the desktop.
 
 ## Recovery and maintenance
 
@@ -19,19 +24,22 @@
 - [x] Retain older prerelease executables and the verified previous Release executable during registered updates, including a same-byte Release repair. **Keep this version** records acceptance. Launcher commit `639b298`.
 - [x] Provide scoped installer commands for executable-only rollback, profile-preserving repair from an extracted package, and uninstall.
 - [x] Label the About action **Review pending** while a decision is outstanding, remind once a day while Launcher runs, and use the Launcher recovery artwork on both review windows. See [recovery flow](DESIGN.md#recovery-flow).
-- [x] Offer **Revert to …** with the target version. Verify the retained executable and unchanged companion files before switching the alias. When quick rollback is unavailable, the pending review can select the previous version in the catalog for manual Setup. On Win10, the Start recovery shortcut restored Launcher after a signed test update made it unable to start. See [verified quick rollback](DESIGN.md#verified-quick-rollback).
+- [x] Offer **Revert to …** with the target version. Quick rollback verifies the retained executable and unchanged companion files before switching the alias. On Windows 10, the Start recovery shortcut restored Launcher after a signed test update made it unable to start. See [verified quick rollback](DESIGN.md#verified-quick-rollback).
 - [x] After a verified quick rollback, skip the rejected build when its exact catalog identity is available, then restart Launcher in the original user's session.
 - [x] Show users the Start recovery shortcut on Setup's Finish page. Monitor launches after Setup and distinguish settings failures, early exits, and slow startup. See [startup watchdog](DESIGN.md#startup-watchdog).
 - [x] Open an identified settings file from a failed startup review. Retry only failed launches and return to acceptance after successful readiness.
 - [x] Use the machine-wide App Paths registration for Notepad++ and pass the TOML parser's line and column when available. Fall back to Windows Notepad. Verified the command using a real Launcher parse error and the installed Notepad++ registration.
-- [ ] Verify the packaged startup watchdog on Windows 10 and 11. Cover readiness, invalid settings, early exit, a slow launch that becomes ready, declining Start, and multiple restored drawers with distinct configurations.
+- [x] Exercise successful startup and recovery after an early exit with private signed packages on Windows 10. The 1.1.0.35 upgrade reached **Is the update working?**. A separate test Launcher exited with code 42 and was restored through the Start recovery shortcut.
+- [ ] Verify the packaged settings-error workflow on Windows 10 and 11. Click **Edit** and confirm Notepad++ opens the right file at the reported line and column. Fix the settings and confirm **Start again** returns to **Is the update working?**.
+- [ ] Finish the packaged startup watchdog checks. Cover successful readiness on Windows 11, and verify the watchdog UI for early exit, late readiness, declining Start, and multiple restored drawers with distinct configurations on Windows 10 and 11.
 - [x] Record the catalog archive identity for verified Updater-driven version changes. Prefer that exact prior archive when Revert opens the catalog and a matching prior record exists.
 - [x] Record the exact signed archives and restore the previous Launcher when quick revert is unavailable. Preserve the profile and unowned files, journal the transaction, and record the rejected build only after verifying the result. See [Revert from verified archives](DESIGN.md#revert-from-verified-archives).
-- [x] Verify the packaged **All users** archive restore in the Windows 10 VM. The Updater restored 1.1.0.34 and its exact SVG Extractor from 1.1.0.35, preserved the profile and registration scope, relaunched Launcher, and marked only the rejected build skipped. See [Revert from verified archives](DESIGN.md#revert-from-verified-archives).
-- [ ] Add scoped cleanup of the retained Release executable after acceptance, once the exact archive can be recovered from history.
+- [x] Verify the packaged **All users** archive restore in the Windows 10 VM with the offline QA catalog. The Updater restored 1.1.0.34 and its exact SVG Extractor from 1.1.0.35, preserved the profile and registration scope, relaunched Launcher, and marked only the rejected build skipped. See [Revert from verified archives](DESIGN.md#revert-from-verified-archives).
+- [x] Build the [archive Revert QA host](tests/Updater.ArchiveRevert.Qa/) against the normal Updater project and inject fixture HTTP responses at startup. Verified both catalog entries, downloads, and detached signatures with the new host.
+- [ ] After **Keep this version** on a Release update, clean up the retained executable for that installation once history identifies a recoverable signed archive. Verify that a later Revert can restore the previous version after cleanup.
 - [ ] Expose verified reinstall or repair, rollback, and explicit uninstall through a scoped Launcher maintenance chooser. Verify discovery in Start, Settings, and Control Panel on Windows 10 and 11. See [Windows maintenance entry points](DESIGN.md#windows-maintenance-entry-points).
 
-## Launcher proposals
+## Launcher startup
 
 - [x] Make a normal launch with no arguments reveal the existing default drawer for the same user, session, and installation. Slide it out on its current tab, including after **Hide**, or start it if none exists. Handle simultaneous launches and preserve the Restart and Setup relaunch behavior. An explicit configuration path continues to open a separate drawer, with separate runtime settings for each configuration. Verified with the native Restart and default-drawer checks in Launcher commit `4c83916`.
 
