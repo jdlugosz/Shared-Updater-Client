@@ -32,7 +32,7 @@
 
 ## Launcher proposals
 
-- [ ] Make a normal launch with no arguments reveal the existing default drawer for the same user, session, and installation. Slide it out on its current tab, including after **Hide**, or start it if none exists. Handle simultaneous launches and preserve the Restart and Setup relaunch behavior. An explicit configuration path continues to open a separate drawer, with separate runtime settings for each configuration.
+- [x] Make a normal launch with no arguments reveal the existing default drawer for the same user, session, and installation. Slide it out on its current tab, including after **Hide**, or start it if none exists. Handle simultaneous launches and preserve the Restart and Setup relaunch behavior. An explicit configuration path continues to open a separate drawer, with separate runtime settings for each configuration. Verified with the native Restart and default-drawer checks in Launcher commit `4c83916`.
 
 ## Launcher logging
 
