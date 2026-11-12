@@ -18,8 +18,9 @@ internal static class LauncherRecovery
 
     private readonly record struct ReviewDialogResult(ReviewAction Action, LauncherRegisteredTarget? BrowseTarget = null);
 
-    internal static LauncherRegisteredTarget? ShowStandalone(InstallScope? scope) =>
-        Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine], pendingOnly: false).BrowseTarget;
+    internal static LauncherRegisteredTarget? ShowStandalone(InstallScope? scope, Action<LauncherUpdateReceipt>? browsePrevious = null) =>
+        Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine],
+            pendingOnly: false, browsePrevious: browsePrevious).BrowseTarget;
 
     internal static ReviewAction ShowPending(InstallScope scope, LauncherUpdateReceipt? setupReceipt = null,
         bool automatic = false, LauncherStartupIssue? startupIssue = null, Action<LauncherUpdateReceipt>? browsePrevious = null) =>
@@ -62,6 +63,13 @@ internal static class LauncherRecovery
         {
             Installation[] installations = [.. scopes.Select(scope =>
                 ReadInstallation(scope, LauncherUpdateReceiptReader.ReadRegisteredTarget, inspectRollback: true))];
+            if (!pendingOnly && installations.Select(installation => installation.Target).OfType<LauncherRegisteredTarget>()
+                .FirstOrDefault(LauncherArchiveRestore.HasInterruptedRestore) is { } interrupted)
+            {
+                if (ShowInterruptedRestore(interrupted))
+                    continue;
+                return new(ReviewAction.Finished);
+            }
             bool pending = installations.Any(installation => installation.IsPending);
             bool justUpdated = setupReceipt is not null &&
                 installations.Any(installation => installation.IsPending && installation.Receipt == setupReceipt);
@@ -140,13 +148,15 @@ internal static class LauncherRecovery
                 var rollback = new TaskDialogButton($"Revert to {eligible.Previous.Version}…{suffix}");
                 if (installation.CanQuickRollback)
                     rollbacks.Add(rollback, eligible);
-                else if (showReview && browsePrevious is not null)
+                else if (browsePrevious is not null && (showReview || LauncherArchiveRestore.CanRestore(eligible)))
                     previousPackages.Add(rollback, eligible);
                 else
                     continue;
                 page.Buttons.Add(rollback);
             }
-            if (previousPackages.Count != 0)
+            if (previousPackages.Values.Any(LauncherArchiveRestore.CanRestore))
+                page.Text += "\n\nRevert opens the catalog at the previously installed version. You can restore its verified package there.";
+            else if (previousPackages.Count != 0)
                 page.Text += "\n\nRevert opens the catalog so you can reinstall the previous version. Choose the same installation scope in Setup.";
             else if (offerRollback && rollbacks.Count == 0 && installations.Any(installation => installation.Receipt is not null))
                 page.Text += pendingOnly
@@ -182,7 +192,7 @@ internal static class LauncherRecovery
             if (previousPackages.TryGetValue(choice, out var previous))
             {
                 browsePrevious!(previous);
-                return new(ReviewAction.MoreOptions);
+                return new(ReviewAction.MoreOptions, previous.Target);
             }
             if (more is not null && choice == more)
                 return new(ReviewAction.MoreOptions);
@@ -192,7 +202,7 @@ internal static class LauncherRecovery
             {
                 if (!ConfirmRollback(rollbackReceipt))
                     continue;
-                if (LauncherQuickRollback.TryRun(rollbackReceipt, suiteLockHeld: pendingOnly, out string outcome, out bool offerCatalog))
+                if (LauncherRollback.TryRun(rollbackReceipt, suiteLockHeld: pendingOnly, out string outcome, out bool offerCatalog))
                 {
                     if (ShowRollbackResult(outcome, rollbackReceipt.Target, offerCatalog))
                         return pendingOnly
@@ -222,6 +232,30 @@ internal static class LauncherRecovery
                 notice = "Could not save the decision for this Windows account. You can try again or review later.";
             }
         }
+    }
+
+    private static bool ShowInterruptedRestore(LauncherRegisteredTarget target)
+    {
+        var recover = new TaskDialogButton("Recover installation");
+        var close = TaskDialogButton.Close;
+        var page = new TaskDialogPage
+        {
+            Caption = UpdaterWindowTitle.Launcher,
+            Heading = "Launcher restore was interrupted",
+            Text = $"{ScopeName(target.Scope)}\n{target.Directory}\n\n" +
+                "Close any running Launcher drawers in this installation, then recover the last complete installation.",
+            AllowCancel = true,
+            DefaultButton = close
+        };
+        page.Buttons.Add(recover);
+        page.Buttons.Add(close);
+        if (TaskDialog.ShowDialog(page) != recover)
+            return false;
+        if (LauncherArchiveRestore.RecoverInterrupted(target))
+            return true;
+        MessageBox.Show("Launcher couldn’t finish recovery. Close its drawers and try again, or run Launcher Setup for this installation.",
+            UpdaterWindowTitle.Launcher, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        return false;
     }
 
     private static bool ConfirmRollback(LauncherUpdateReceipt receipt)

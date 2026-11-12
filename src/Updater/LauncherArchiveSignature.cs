@@ -9,7 +9,7 @@ internal static class LauncherArchiveSignature
 
     internal static bool Available => typeof(LauncherArchiveSignature).Assembly.GetManifestResourceInfo(CertificateResource) is not null;
 
-    internal static async Task VerifyAsync(UpdateTransport transport, Artifact artifact, Stream pinnedArchive,
+    internal static async Task<byte[]> VerifyAsync(UpdateTransport transport, Artifact artifact, Stream pinnedArchive,
         CancellationToken cancellationToken)
     {
         using var resource = typeof(LauncherArchiveSignature).Assembly.GetManifestResourceStream(CertificateResource)
@@ -19,10 +19,10 @@ internal static class LauncherArchiveSignature
         using var certificate = X509CertificateLoader.LoadCertificate(encodedCertificate.ToArray());
         using var publisher = certificate.GetRSAPublicKey()
             ?? throw new UpdateException("The package signing certificate has no RSA key.");
-        await VerifyAsync(transport, artifact, pinnedArchive, publisher, cancellationToken).ConfigureAwait(false);
+        return await VerifyAsync(transport, artifact, pinnedArchive, publisher, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static async Task VerifyAsync(UpdateTransport transport, Artifact artifact, Stream pinnedArchive,
+    internal static async Task<byte[]> VerifyAsync(UpdateTransport transport, Artifact artifact, Stream pinnedArchive,
         RSA publisher, CancellationToken cancellationToken)
     {
         if (pinnedArchive.Length != artifact.Size)
@@ -39,5 +39,6 @@ internal static class LauncherArchiveSignature
             throw new UpdateException("The installer archive is not signed by the trusted publisher.");
 
         pinnedArchive.Position = 0;
+        return signature;
     }
 }

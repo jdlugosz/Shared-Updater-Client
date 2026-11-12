@@ -83,7 +83,7 @@ internal static class LauncherQuickRollbackTests
             WriteManifest(restoredInventory, previousName, lastRollback: Restore(transaction));
             var restoredTarget = target with { DisplayVersion = previous };
             Require(LauncherUpdateReceiptReader.Read(restoredTarget) is null &&
-                LauncherQuickRollback.MatchesRestoration(receipt!, LauncherUpdateReceiptReader.ReadLastRollback(restoredTarget)),
+                LauncherRollback.MatchesRestoration(receipt!, LauncherUpdateReceiptReader.ReadLastRollback(restoredTarget)),
                 "A rollback clears the pending receipt and must verify the exact restoration before any skip or relaunch.");
             Require(LauncherUpdateReceiptReader.ReadLastRollback(target) is null &&
                 LauncherUpdateReceiptReader.ReadLastRollback(restoredTarget with { UserSid = sid + "0" }) is null,
@@ -93,15 +93,15 @@ internal static class LauncherQuickRollbackTests
                 "A result with different active bytes is unverified.");
             File.WriteAllBytes(active, priorBytes);
             WriteManifest(restoredInventory, previousName, lastRollback: Restore(Guid.NewGuid().ToString("N")));
-            Require(!LauncherQuickRollback.MatchesRestoration(receipt!, LauncherUpdateReceiptReader.ReadLastRollback(restoredTarget)),
+            Require(!LauncherRollback.MatchesRestoration(receipt!, LauncherUpdateReceiptReader.ReadLastRollback(restoredTarget)),
                 "An earlier restoration of the same executable cannot certify this rollback.");
 
             string[] launchArguments = ["""--config "D:\Local Data\Żółw.toml" """, ""];
-            Require(LauncherQuickRollback.ReadRestartArguments(JsonSerializer.Serialize(new { RestartArguments = launchArguments }))
+            Require(LauncherRollback.ReadRestartArguments(JsonSerializer.Serialize(new { RestartArguments = launchArguments }))
                 ?.SequenceEqual(launchArguments) == true, "Maintenance returns the exact Windows argument line for each stopped instance.");
-            Require(LauncherQuickRollback.ReadRestartArguments("""{"RestartArguments":[]}""") is { Length: 0 } &&
-                LauncherQuickRollback.ReadRestartArguments("""{"RestartArguments":["a\u0000b"]}""") is null &&
-                LauncherQuickRollback.ReadRestartArguments("""{"RestartArguments":[false]}""") is null,
+            Require(LauncherRollback.ReadRestartArguments("""{"RestartArguments":[]}""") is { Length: 0 } &&
+                LauncherRollback.ReadRestartArguments("""{"RestartArguments":["a\u0000b"]}""") is null &&
+                LauncherRollback.ReadRestartArguments("""{"RestartArguments":[false]}""") is null,
                 "A clean default launch is distinct from malformed process arguments.");
 
             string Write(string relativePath, byte[] data)

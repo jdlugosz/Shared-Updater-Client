@@ -56,6 +56,7 @@ internal sealed class PackageBrowser : Form
     private readonly Button skipBuild = new() { Text = "S&kip build", AutoSize = true };
     private readonly Button cancel = new() { Text = "&Cancel download", AutoSize = true, Enabled = false };
     private readonly PackageStatusLabel status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
+    private readonly (LauncherUpdateReceipt Receipt, Artifact Current, Artifact Previous)? archiveRestore;
     private CancellationTokenSource? transfer;
     private bool closeAfterTransfer;
     private bool updaterHandoffAccepted;
@@ -190,6 +191,15 @@ internal sealed class PackageBrowser : Form
             FindRevertArtifact(feed, registration, revertTarget.Version, revertTarget.Archive);
         if (revert is not null && !ProductInstaller.CanInstall(feed.Suite, revert, applicationScope))
             revert = null;
+        if (revert is not null && revertTarget?.Receipt is { ArchiveHistory: { } archiveHistory } receipt &&
+            applicationScope == receipt.Target.Scope && archiveHistory.Previous.Matches(revert) &&
+            !IsSkipped(revert) && LauncherArchiveRestore.CanRestore(receipt))
+        {
+            var current = feed.Artifacts.Where(artifact => archiveHistory.Current.Matches(artifact) &&
+                ProductInstaller.Supports(feed.Suite, artifact) && artifact.Version == receipt.Current.Version).Take(2).ToArray();
+            if (current.Length == 1)
+                archiveRestore = (receipt, current[0], revert);
+        }
         var initial = RefreshPackages(revert);
         if (initial is not null && (revertTarget is null || revert is not null))
         {
@@ -201,7 +211,9 @@ internal sealed class PackageBrowser : Form
         }
         if (revertTarget is not null)
         {
-            if (revert is not null)
+            if (archiveRestore is not null)
+                status.Set($"Choose Revert… to restore Launcher {revert!.Version} from its verified package.");
+            else if (revert is not null)
                 status.Set($"Choose Install… to open Setup for Launcher {revert.Version}.");
             else
                 status.Set(revertTarget.Archive is not null ? $"The previously installed Launcher {revertTarget.Version} archive is unavailable." :
@@ -229,6 +241,9 @@ internal sealed class PackageBrowser : Form
 
     private Artifact? SelectedArtifact =>
         packages.SelectedItems.Count == 1 ? (Artifact?)packages.SelectedItems[0].Tag : null;
+
+    private bool CanRestore(Artifact artifact) => archiveRestore is { } restore &&
+        ReferenceEquals(restore.Previous, artifact) && !IsSkipped(artifact);
 
     private TableLayoutPanel CreateHeader(FlowLayoutPanel preferences, RowStyle headerRow)
     {
@@ -586,6 +601,7 @@ internal sealed class PackageBrowser : Form
         information.Enabled = ready;
         download.Enabled = ready;
         bool canInstall = artifact is not null && CanInstall(artifact);
+        install.Text = artifact is not null && CanRestore(artifact) ? "&Revert…" : "&Install…";
         install.Visible = canInstall;
         install.Enabled = ready && canInstall;
         bool canSkip = artifact is not null && CanSkipBuild(artifact);
@@ -679,6 +695,16 @@ internal sealed class PackageBrowser : Form
             (installAfterDownload && !CanInstall(artifact)))
             return;
 
+        var restore = installAfterDownload && CanRestore(artifact) ? archiveRestore : null;
+        if (restore is { } rollback)
+        {
+            string scope = rollback.Receipt.Target.Scope == InstallScope.Machine ? "all users" : "this Windows account";
+            var confirmation = MessageBox.Show(this, $"Restore Launcher {artifact.Version} for {scope}?\n\n" +
+                "Launcher will close while the verified package is restored. Your settings will be kept.",
+                Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (confirmation != DialogResult.OK)
+                return;
+        }
         var destination = installAfterDownload ? null : ChooseDownloadPath(artifact);
         if (!installAfterDownload && destination is null)
             return;
@@ -704,6 +730,24 @@ internal sealed class PackageBrowser : Form
                     if (RefreshPackages() is { } selection)
                         SelectPackage(selection);
                 }
+            }
+            else if (restore is { } target)
+            {
+                status.Set("Downloading and verifying both Launcher packages…");
+                var result = await LauncherArchiveRestore.RunAsync(target.Receipt, target.Current, target.Previous,
+                    transport, cancellation.Token, () =>
+                    {
+                        setupRunning = true;
+                        UpdateButtons();
+                        status.Set($"Restoring Launcher {artifact.Version}…");
+                    });
+                if (result.Restored)
+                {
+                    MessageBox.Show(this, result.Notice, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    closeAfterTransfer = true;
+                }
+                else
+                    status.Set(result.Notice, PackageStatusKind.Error);
             }
             else if (artifact.Package == UpdatePolicy.UpdaterPackage)
             {

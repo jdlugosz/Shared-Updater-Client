@@ -21,7 +21,7 @@ internal sealed record LauncherReceiptBuild(string Version, string Sha256);
 
 internal sealed record LauncherUpdateReceipt(
     Guid TransactionId, DateTimeOffset CommittedUtc, LauncherReceiptBuild Previous, LauncherReceiptBuild Current,
-    LauncherRegisteredTarget Target, LauncherActiveState ActiveState);
+    LauncherRegisteredTarget Target, LauncherActiveState ActiveState, LauncherArchiveTransition? ArchiveHistory = null);
 
 internal sealed record LauncherRollbackReceipt(Guid TransactionId, LauncherReceiptBuild Restored);
 
@@ -109,7 +109,7 @@ internal static class LauncherUpdateReceiptReader
                 return null;
 
             var receipt = new LauncherUpdateReceipt(transaction, committedUtc, previous, current, target with { Directory = directory },
-                InspectExecutable(Path.Combine(directory, ActiveName), current.Sha256));
+                InspectExecutable(Path.Combine(directory, ActiveName), current.Sha256), ReadArchiveHistory(root, transaction));
             if (inspectRollback)
                 canRollback = CanQuickRollback(root, receipt);
             return receipt;
@@ -118,6 +118,24 @@ internal static class LauncherUpdateReceiptReader
         {
             return null;
         }
+    }
+
+    private static LauncherArchiveTransition? ReadArchiveHistory(JsonElement root, Guid transaction) =>
+        root.TryGetProperty("ArchiveHistory", out var history) && UniqueProperties(history, count: 4) && IsSchemaOne(history) &&
+        TryReadTransaction(history, out var archiveTransaction) && archiveTransaction == transaction &&
+        ReadArchiveIdentity(history, "Current") is { } current && ReadArchiveIdentity(history, "Previous") is { } previous &&
+        current.Build != previous.Build && !current.Sha256.Equals(previous.Sha256, StringComparison.OrdinalIgnoreCase)
+            ? new(current, previous) : null;
+
+    private static LauncherArchiveIdentity? ReadArchiveIdentity(JsonElement history, string property)
+    {
+        if (!history.TryGetProperty(property, out var entry) || !UniqueProperties(entry, count: 4) ||
+            GetString(entry, "Build") is not { } build || GetString(entry, "Platform") is not { } platform ||
+            GetString(entry, "Sha256") is not { } digest || !entry.TryGetProperty("Size", out var length) ||
+            length.ValueKind != JsonValueKind.Number || !length.TryGetInt64(out long size))
+            return null;
+        var identity = new LauncherArchiveIdentity(build, platform, size, digest);
+        return identity.IsValid ? identity : null;
     }
 
     internal static LauncherRollbackReceipt? ReadLastRollback(LauncherRegisteredTarget target)

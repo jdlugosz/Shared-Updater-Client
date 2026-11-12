@@ -28,7 +28,14 @@ internal static class LauncherMaintenanceTrust
         FileSystemRights.AppendData | FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes);
     private const AccessControlSections DescriptorSections = AccessControlSections.Access | AccessControlSections.Owner;
 
-    internal static bool IsTrusted(LauncherRegisteredTarget target, params string[] additionalFiles)
+    internal static bool IsTrusted(LauncherRegisteredTarget target, params string[] additionalFiles) =>
+        IsTrusted(target, requireManifest: true, additionalFiles);
+
+    internal static bool IsTrustedForInterruptedRestore(LauncherRegisteredTarget target) =>
+        IsTrusted(target, requireManifest: false, "ArchiveRecovery.ps1", "ArchiveRestoreJournal.ps1", "ArchiveSigner.cer",
+            LauncherArchiveRestore.JournalName);
+
+    private static bool IsTrusted(LauncherRegisteredTarget target, bool requireManifest, params string[] additionalFiles)
     {
         if (target.Scope == InstallScope.User)
             return true;
@@ -53,7 +60,10 @@ internal static class LauncherMaintenanceTrust
                 if (string.Equals(directory.FullName, programs, StringComparison.OrdinalIgnoreCase))
                     withinPrograms = false;
             }
-            foreach (string name in RequiredFiles.Concat(additionalFiles).Append("Launcher.install-manifest.json"))
+            var files = RequiredFiles.Concat(additionalFiles);
+            if (requireManifest)
+                files = files.Append("Launcher.install-manifest.json");
+            foreach (string name in files)
             {
                 if (name.Length == 0 || name != Path.GetFileName(name) || name.Contains(':'))
                     return false;

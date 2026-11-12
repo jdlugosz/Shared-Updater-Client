@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace SharedUpdater;
 
@@ -10,6 +11,7 @@ internal static class ProductInstaller
     internal const string ScopedSetupCapability = "scoped-product-setup";
     private const string EntryPoint = "Install.cmd";
     private const string TransactionMarker = ".launcher-updater-transaction";
+    private const string ArchiveMarker = ".launcher-updater-archive.json";
     internal const int MaximumArchiveBytes = 64 * 1024 * 1024;
     private const int MaximumExpandedBytes = 256 * 1024 * 1024;
     private const int MaximumEntries = 1024;
@@ -51,7 +53,9 @@ internal static class ProductInstaller
             var payload = work.CreateSubdirectory("payload");
             using (var archive = File.Open(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken).ConfigureAwait(false);
+                byte[] signature = await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken).ConfigureAwait(false);
+                if (UsesLegacyLauncherLayout(artifact))
+                    await File.WriteAllBytesAsync(Path.Combine(work.FullName, "package.sig"), signature, cancellationToken).ConfigureAwait(false);
                 await ExtractAsync(archive, artifact, payload.FullName, cancellationToken).ConfigureAwait(false);
             }
             string? executableHash = null;
@@ -76,7 +80,7 @@ internal static class ProductInstaller
         }
     }
 
-    private static void DeleteWorkDirectory(DirectoryInfo work)
+    internal static void DeleteWorkDirectory(DirectoryInfo work)
     {
         try { work.Delete(recursive: true); }
         catch (IOException) { }
@@ -105,6 +109,19 @@ internal static class ProductInstaller
                 {
                     using var marker = File.Open(Path.Combine(payload.FullName, name), FileMode.CreateNew, FileAccess.Write);
                     marker.Write(transaction);
+                }
+                if (archive is { IsValid: true })
+                {
+                    using var marker = File.Open(Path.Combine(payload.FullName, ArchiveMarker), FileMode.CreateNew, FileAccess.Write);
+                    JsonSerializer.Serialize(marker, new
+                    {
+                        SchemaVersion = 1,
+                        TransactionId = attempt.TransactionId.ToString("N"),
+                        archive.Build,
+                        archive.Platform,
+                        archive.Size,
+                        archive.Sha256
+                    });
                 }
             }
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))

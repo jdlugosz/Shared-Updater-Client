@@ -39,7 +39,17 @@ internal static class Program
         if (!resuming && UpdaterSelfInstall.IsInstallationUpdating())
             return 0;
         if (recovery)
-            return RunStandaloneRecovery(scope, LauncherRecovery.ShowStandalone, BrowseRecoveryCatalog);
+        {
+            LauncherRevertTarget? requested = null;
+            return RunStandaloneRecovery(scope,
+                selected => LauncherRecovery.ShowStandalone(selected, receipt => requested = LauncherRevertTarget.FromReceipt(receipt)),
+                target =>
+                {
+                    var revert = requested;
+                    requested = null;
+                    return BrowseRecoveryCatalog(target, revert);
+                });
+        }
 
         try
         {
@@ -83,12 +93,12 @@ internal static class Program
         return 0;
     }
 
-    private static CheckResult BrowseRecoveryCatalog(LauncherRegisteredTarget target)
+    private static CheckResult BrowseRecoveryCatalog(LauncherRegisteredTarget target, LauncherRevertTarget? revert = null)
     {
         try
         {
             return Run("launcher", manual: true, target.Scope, anchor: null, resuming: false, resumeNotice: null,
-                recoveryTarget: target);
+                recoveryTarget: target, recoveryRevert: revert);
         }
         catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception)
         {
@@ -97,7 +107,8 @@ internal static class Program
     }
 
     private static CheckResult Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming,
-        PackageStatus? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false)
+        PackageStatus? resumeNotice, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false,
+        LauncherRevertTarget? recoveryRevert = null)
     {
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
@@ -121,7 +132,7 @@ internal static class Program
             bool automaticReminder = !manual && !resuming && scope is { } selected &&
                 LauncherReviewState.ObserveReminder(selected, DateTimeOffset.UtcNow);
             LauncherStartupIssue? startupIssue = null;
-            LauncherRevertTarget? revert = null;
+            LauncherRevertTarget? revert = recoveryRevert;
             return RunLauncherReview(manual, resuming, scope, Review,
                 (browseManually, afterSetup, selectedScope) =>
                 {
@@ -142,7 +153,7 @@ internal static class Program
                 while (true)
                 {
                     var action = LauncherRecovery.ShowPending(selectedScope, receipt, automatic, receipt is null ? null : startupIssue,
-                        previous => revert = new(previous.Previous.Version, LauncherInstalledBuild.ReadPreviousArchive(previous)));
+                        previous => revert = LauncherRevertTarget.FromReceipt(previous));
                     if (action != LauncherRecovery.ReviewAction.StartAgain || receipt is null ||
                         startupIssue?.RetryArguments is not { Length: > 0 } arguments)
                         return action;

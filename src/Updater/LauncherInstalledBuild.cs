@@ -19,7 +19,13 @@ internal sealed record LauncherArchiveIdentity(string Build, string Platform, lo
         Sha256.Equals(Convert.ToHexString(artifact.Sha256), StringComparison.OrdinalIgnoreCase);
 }
 
-internal sealed record LauncherRevertTarget(string Version, LauncherArchiveIdentity? Archive);
+internal sealed record LauncherArchiveTransition(LauncherArchiveIdentity Current, LauncherArchiveIdentity Previous);
+
+internal sealed record LauncherRevertTarget(string Version, LauncherArchiveIdentity? Archive, LauncherUpdateReceipt? Receipt = null)
+{
+    internal static LauncherRevertTarget FromReceipt(LauncherUpdateReceipt receipt) =>
+        new(receipt.Previous.Version, receipt.ArchiveHistory?.Previous ?? LauncherInstalledBuild.ReadPreviousArchive(receipt), receipt);
+}
 
 // User-local hints from confirmed Updater installs. The archive hint identifies
 // a catalog choice only; it cannot authorize maintenance or any file changes.

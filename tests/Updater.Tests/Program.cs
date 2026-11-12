@@ -545,7 +545,7 @@ static void CheckRecoveryReceipt()
         File.WriteAllText(manifest, valid);
         File.WriteAllBytes(active, currentBytes);
         var receipt = LauncherUpdateReceiptReader.Read(target);
-        Require(receipt is { ActiveState: LauncherActiveState.MatchesReceipt } &&
+        Require(receipt is { ActiveState: LauncherActiveState.MatchesReceipt, ArchiveHistory: null } &&
             receipt.TransactionId == Guid.ParseExact(transaction, "N") &&
             receipt.Previous == new LauncherReceiptBuild(previousVersion, previousHash) &&
             receipt.Current == new LauncherReceiptBuild(currentVersion, currentHash),
@@ -553,6 +553,33 @@ static void CheckRecoveryReceipt()
         Require(LauncherUpdateReceiptReader.Read(target with { DisplayVersion = "1.1.0.26" }) is null &&
             LauncherUpdateReceiptReader.Read(target with { Scope = InstallScope.User, UserSid = "S-1-5-21-1-2-3-1001" }) is null,
             "The receipt must belong to the registered scope and version.");
+
+        var currentArchive = new LauncherArchiveIdentity("launcher-archive-25", "windows-x64", 1500, new string('A', 64));
+        var previousArchive = new LauncherArchiveIdentity("launcher-archive-24", "windows-x64", 1400, new string('B', 64));
+        string WithHistory(object history) => valid[..^1] + ",\"ArchiveHistory\":" + JsonSerializer.Serialize(history) + "}";
+        string WithArchives(LauncherArchiveIdentity current, LauncherArchiveIdentity previous, string transactionId = transaction) =>
+            WithHistory(new { SchemaVersion = 1, TransactionId = transactionId, Current = current, Previous = previous });
+
+        File.WriteAllText(manifest, WithArchives(currentArchive, previousArchive));
+        Require(LauncherUpdateReceiptReader.Read(target) ==
+            (receipt! with { ArchiveHistory = new(currentArchive, previousArchive) }),
+            "Archive history preserves both exact package identities for the current transaction.");
+
+        foreach (var (reason, invalidHistory) in new[]
+        {
+            ("wrong transaction", WithArchives(currentArchive, previousArchive, Guid.NewGuid().ToString("N"))),
+            ("invalid digest", WithArchives(currentArchive with { Sha256 = "invalid" }, previousArchive)),
+            ("duplicate digest", WithArchives(currentArchive with { Sha256 = previousArchive.Sha256 }, previousArchive)),
+            ("invalid build", WithArchives(currentArchive with { Build = "invalid build" }, previousArchive)),
+            ("duplicate build", WithArchives(currentArchive with { Build = previousArchive.Build }, previousArchive)),
+            ("missing previous archive", WithHistory(new { SchemaVersion = 1, TransactionId = transaction, Current = currentArchive }))
+        })
+        {
+            File.WriteAllText(manifest, invalidHistory);
+            Require(LauncherUpdateReceiptReader.Read(target) == receipt,
+                $"Archive history with {reason} must leave the basic recovery receipt readable.");
+        }
+        File.WriteAllText(manifest, valid);
 
         File.Delete(active);
         Require(LauncherUpdateReceiptReader.Read(target)?.ActiveState == LauncherActiveState.Missing,

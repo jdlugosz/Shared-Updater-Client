@@ -6,13 +6,17 @@ using System.Text.Json;
 
 namespace SharedUpdater;
 
-internal static class LauncherQuickRollback
+internal static class LauncherRollback
 {
     internal static bool TryRun(LauncherUpdateReceipt expected, bool suiteLockHeld, out string notice, out bool offerCatalog)
+        => TryRun(expected, suiteLockHeld, null, out notice, out offerCatalog);
+
+    internal static bool TryRun(LauncherUpdateReceipt expected, bool suiteLockHeld, LauncherRestoreArchives? archives,
+        out string notice, out bool offerCatalog)
     {
         var target = expected.Target;
         offerCatalog = false;
-        notice = "The installation changed during review. Quick rollback is unavailable for this update.";
+        notice = "The installation changed during review. Reopen recovery to check the available rollback options.";
         try
         {
             // Pending review runs inside the suite session. Standalone recovery
@@ -30,27 +34,21 @@ internal static class LauncherQuickRollback
                 return false;
             }
             var current = LauncherUpdateReceiptReader.ReadRegisteredTarget(target.Scope);
-            if (current is null || LauncherUpdateReceiptReader.Read(current, inspectRollback: true, out bool eligible) != expected || !eligible)
+            if (current is null || LauncherUpdateReceiptReader.Read(current, inspectRollback: archives is null, out bool quickEligible) != expected ||
+                !(archives is null ? quickEligible : LauncherArchiveRestore.CanRestore(expected)))
                 return false;
 
-            string? rejectedBuild = LauncherInstalledBuild.Read(expected);
-            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+            string? rejectedBuild = expected.ArchiveHistory?.Current.Build ?? LauncherInstalledBuild.Read(expected);
+            var start = MaintenanceCommand(target, archives is null ? "QuickRollback" : "ArchiveRollback");
+            start.RedirectStandardOutput = true;
+            start.StandardOutputEncoding = Encoding.UTF8;
+            start.ArgumentList.Add("-ExpectedTransactionId");
+            start.ArgumentList.Add(expected.TransactionId.ToString("N"));
+            if (archives is not null)
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                WorkingDirectory = target.Directory
-            };
-            foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
-                Path.Combine(target.Directory, "Maintenance.ps1"), "-Action", "QuickRollback",
-                "-ExpectedTransactionId", expected.TransactionId.ToString("N"), "-InstallDirectory", target.Directory,
-                "-Scope", target.Scope == InstallScope.Machine ? "AllUsers" : "CurrentUser" })
-                start.ArgumentList.Add(argument);
-            if (target.Scope == InstallScope.User)
-            {
-                start.ArgumentList.Add("-UserSid");
-                start.ArgumentList.Add(target.UserSid);
+                foreach (string argument in new[] { "-SourceArchive", archives.Previous.Zip, "-SourceSignature", archives.Previous.Signature,
+                    "-CurrentArchive", archives.Current.Zip, "-CurrentSignature", archives.Current.Signature })
+                    start.ArgumentList.Add(argument);
             }
             using var maintenance = Process.Start(start) ?? throw new IOException("Windows did not start Launcher maintenance.");
             Task<string> report = maintenance.StandardOutput.ReadToEndAsync();
@@ -100,6 +98,26 @@ internal static class LauncherQuickRollback
             notice = "Could not complete Launcher rollback. Review the current installation or browse older packages.";
             return false;
         }
+    }
+
+    internal static ProcessStartInfo MaintenanceCommand(LauncherRegisteredTarget target, string action)
+    {
+        var command = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = target.Directory
+        };
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
+            Path.Combine(target.Directory, "Maintenance.ps1"), "-Action", action, "-InstallDirectory", target.Directory,
+            "-Scope", target.Scope == InstallScope.Machine ? "AllUsers" : "CurrentUser" })
+            command.ArgumentList.Add(argument);
+        if (target.Scope == InstallScope.User)
+        {
+            command.ArgumentList.Add("-UserSid");
+            command.ArgumentList.Add(target.UserSid);
+        }
+        return command;
     }
 
     internal static bool MatchesRestoration(LauncherUpdateReceipt expected, LauncherRollbackReceipt? restored) =>
