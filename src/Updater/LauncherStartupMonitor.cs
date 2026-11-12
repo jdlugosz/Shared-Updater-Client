@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
@@ -8,7 +9,8 @@ using Microsoft.Win32.SafeHandles;
 namespace SharedUpdater;
 
 internal enum LauncherStartupKind { Settings, Failed, Slow, Unverified }
-internal sealed record LauncherStartupIssue(LauncherStartupKind Kind, string Detail, string[]? SettingsPaths = null,
+internal sealed record LauncherSettingsFile(string Path, int? Line = null, int? Column = null);
+internal sealed record LauncherStartupIssue(LauncherStartupKind Kind, string Detail, LauncherSettingsFile[]? SettingsFiles = null,
     string[]? RetryArguments = null);
 
 internal static class LauncherStartupMonitor
@@ -88,10 +90,12 @@ internal static class LauncherStartupMonitor
             return null;
         var kind = issues.Any(issue => issue.Kind == LauncherStartupKind.Failed) ? LauncherStartupKind.Failed :
             slow is not null ? LauncherStartupKind.Slow : LauncherStartupKind.Settings;
-        var paths = issues.SelectMany(issue => issue.SettingsPaths ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var files = issues.SelectMany(issue => issue.SettingsFiles ?? [])
+            .GroupBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.FirstOrDefault(file => file.Line is not null) ?? group.First()).ToArray();
         var retry = slow is null ? argumentsList.Where((_, index) => failures[index] is not null).ToArray() : null;
         return new(kind, string.Join("\n\n", issues.Select(issue => issue.Detail).Distinct()),
-            paths.Length == 0 ? null : paths, retry);
+            files.Length == 0 ? null : files, retry);
     }
 
     private static LauncherStartupIssue Unverified() =>
@@ -143,7 +147,11 @@ internal static class LauncherStartupMonitor
             {
                 string? path = GetEditableSettingsPath(detail[filePrefix.Length..separator]);
                 if (path is not null)
-                    return new(LauncherStartupKind.Settings, detail[(separator + 2)..], SettingsPaths: [path]);
+                {
+                    string message = detail[(separator + 2)..];
+                    var file = ReadSettingsLocation(path, ref message);
+                    return new(LauncherStartupKind.Settings, message, SettingsFiles: [file]);
+                }
             }
             return new(LauncherStartupKind.Settings, detail);
         }
@@ -151,6 +159,25 @@ internal static class LauncherStartupMonitor
             return new(LauncherStartupKind.Failed, diagnostic[startup.Length..]);
         return new(LauncherStartupKind.Failed, exitCode is { } code
             ? $"Launcher exited before it was ready (exit code {code})." : "Launcher exited before it was ready.");
+    }
+
+    private static LauncherSettingsFile ReadSettingsLocation(string path, ref string message)
+    {
+        const string prefix = "Settings location: ";
+        int end = message.IndexOf("\n\n", StringComparison.Ordinal);
+        if (message.StartsWith(prefix, StringComparison.Ordinal) && end > prefix.Length && end + 2 < message.Length)
+        {
+            var position = message.AsSpan(prefix.Length, end - prefix.Length);
+            int delimiter = position.IndexOf(':');
+            if (delimiter > 0 &&
+                int.TryParse(position[..delimiter], NumberStyles.None, CultureInfo.InvariantCulture, out int line) && line > 0 &&
+                int.TryParse(position[(delimiter + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int column) && column > 0)
+            {
+                message = message[(end + 2)..];
+                return new(path, line, column);
+            }
+        }
+        return new(path);
     }
 
     internal static string? GetEditableSettingsPath(string path)

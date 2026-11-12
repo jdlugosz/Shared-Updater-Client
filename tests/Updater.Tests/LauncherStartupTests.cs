@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using SharedUpdater;
 
@@ -34,16 +35,16 @@ internal static class LauncherStartupTests
         Check(LauncherStartupMonitor.WatchLaunches(executable, ["ready"], interval, UnexpectedTimeout) is null, "Readiness wins even if the child has already exited.");
         var settings = LauncherStartupMonitor.WatchLaunches(executable, ["ready", "settings"], interval, UnexpectedTimeout);
         Check(settings is { Kind: LauncherStartupKind.Settings, Detail: "Bad Launcher.toml at line 7.",
-            SettingsPaths: null, RetryArguments: ["settings"] }, "A legacy typed diagnostic retries only the failed launch.");
+            SettingsFiles: null, RetryArguments: ["settings"] }, "A legacy typed diagnostic retries only the failed launch.");
         string fixture = Path.GetTempFileName();
         try
         {
             string request = $"\"settings-path={fixture}\"";
             var actionable = LauncherStartupMonitor.WatchLaunches(executable,
                 [request, "ready", "settings", request, "exit"], interval, UnexpectedTimeout);
-            Check(actionable is { Kind: LauncherStartupKind.Failed, SettingsPaths: [var path], RetryArguments: { } retry } &&
-                path == fixture && retry.SequenceEqual([request, "settings", request, "exit"]),
-                "The watchdog preserves an exact editor path and retries failed requests in original order, including duplicates.");
+            Check(actionable is { Kind: LauncherStartupKind.Failed, SettingsFiles: [{ Path: var path, Line: 7, Column: 12 }],
+                RetryArguments: { } retry } && path == fixture && retry.SequenceEqual([request, "settings", request, "exit"]),
+                "The watchdog preserves the editor location and retries failed requests in original order, including duplicates.");
             Check(actionable is not null && actionable.Detail.StartsWith("Bad Launcher.toml at line 7.", StringComparison.Ordinal),
                 "Machine metadata stays out of the human diagnostic.");
             foreach (string invalid in new[] { "relative.toml", @"\\server\share\file.toml", @"\\?\C:\example.toml",
@@ -51,8 +52,15 @@ internal static class LauncherStartupTests
                 fixture + "\nother.toml", fixture + ".missing" })
             {
                 var badPath = LauncherStartupMonitor.ClassifyExit($"settings\nSettings file: {invalid}\n\nFile could not be read.", 42);
-                Check(badPath is { Kind: LauncherStartupKind.Settings, SettingsPaths: null },
+                Check(badPath is { Kind: LauncherStartupKind.Settings, SettingsFiles: null },
                     "Malformed and unavailable paths leave the typed diagnosis without an editor target.");
+            }
+            foreach (string header in new[] { "", "Settings location: 0:12\n\n", "Settings location: 7:-1\n\n",
+                "Settings location: 2147483648:12\n\n" })
+            {
+                var issue = LauncherStartupMonitor.ClassifyExit($"settings\nSettings file: {fixture}\n\n{header}Malformed TOML.", 42);
+                Check(issue is { SettingsFiles: [{ Path: var existing, Line: null, Column: null }] } && existing == fixture,
+                    "Missing or invalid positions keep the editable file without a cursor position.");
             }
         }
         finally
@@ -73,6 +81,41 @@ internal static class LauncherStartupTests
             "Continuing to wait recognizes readiness from the original child.");
     }
 
+    internal static void VerifyEditor()
+    {
+        var directory = Directory.CreateTempSubdirectory("Updater Editor Test ");
+        string executable = Path.Combine(directory.FullName, "notepad++.exe");
+        var file = new LauncherSettingsFile(Path.Combine(directory.FullName, "Launcher settings.toml"), 42, 7);
+        try
+        {
+            File.WriteAllText(executable, "");
+            var views = new List<RegistryView>();
+            var registered = LauncherSettingsEditor.CreateStartInfo(file, view =>
+            {
+                views.Add(view);
+                return view == RegistryView.Registry64 ? "\"relative.exe\"" : $"\"{executable}\"";
+            });
+            Check(registered.FileName == executable && !registered.UseShellExecute &&
+                registered.ArgumentList.SequenceEqual(["-n42", "-c7", file.Path]) &&
+                views.SequenceEqual([RegistryView.Registry64, RegistryView.Registry32]),
+                "Use the registered executable and pass line, column, and file as separate arguments.");
+            var unknown = LauncherSettingsEditor.CreateStartInfo(file with { Line = null, Column = null }, _ => executable);
+            Check(unknown.FileName == executable && unknown.ArgumentList.SequenceEqual([file.Path]),
+                "A registered Notepad++ opens the file even when coordinates are unavailable.");
+            foreach (string? bad in new[] { null, executable + " /argument", executable + ".missing.exe", "notepad++.exe" })
+            {
+                var fallback = LauncherSettingsEditor.CreateStartInfo(file, _ => bad);
+                Check(fallback.FileName == Path.Combine(Environment.SystemDirectory, "notepad.exe") &&
+                    fallback.ArgumentList.SequenceEqual([file.Path]), "A missing or invalid registration falls back to Windows Notepad.");
+            }
+        }
+        finally
+        {
+            File.Delete(executable);
+            directory.Delete();
+        }
+    }
+
     internal static int RunChild(string[] args)
     {
         const string pathArgument = "settings-path=";
@@ -80,7 +123,7 @@ internal static class LauncherStartupTests
         {
             using var pipe = new AnonymousPipeClientStream(PipeDirection.Out, args[3]);
             string header = args[4].StartsWith(pathArgument, StringComparison.Ordinal)
-                ? $"Settings file: {args[4][pathArgument.Length..]}\n\n" : "";
+                ? $"Settings file: {args[4][pathArgument.Length..]}\n\nSettings location: 7:12\n\n" : "";
             pipe.Write(Encoding.Unicode.GetBytes($"settings\n{header}Bad Launcher.toml at line 7."));
             return 42;
         }

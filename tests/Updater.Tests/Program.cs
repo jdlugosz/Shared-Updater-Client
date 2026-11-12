@@ -16,6 +16,7 @@ var cases = new (string Name, Func<Task> Run)[]
 {
     ("Launcher startup plans bind scope and preserve exact restart arguments", () => RunSync(LauncherStartupTests.VerifyPlan)),
     ("The startup watchdog distinguishes readiness, settings, early exit, and slow startup", () => RunSync(LauncherStartupTests.VerifyProcess)),
+    ("Edit uses registered Notepad++ with the reported cursor position or opens Windows Notepad", () => RunSync(LauncherStartupTests.VerifyEditor)),
     ("Launcher Revert only selects a unique previous package", () => RunSync(LauncherRevertSelectionTests.CheckSelection)),
     ("Atom fixture and optional extensions", () => RunSync(ReadFeed)),
     ("Updater titles use the short product name when it is available", () => RunSync(CheckUpdaterWindowTitles)),

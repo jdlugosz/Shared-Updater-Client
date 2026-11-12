@@ -71,7 +71,7 @@ internal static class LauncherRecovery
             bool showReview = pendingOnly && pending;
             var issue = justUpdated ? startupIssue : null;
             bool settingsError = issue?.Kind == LauncherStartupKind.Settings;
-            string[] editPaths = issue?.SettingsPaths ?? [];
+            LauncherSettingsFile[] editFiles = issue?.SettingsFiles ?? [];
             bool canRestart = issue?.RetryArguments is { Length: > 0 };
             string text = string.Join("\n\n", installations.Select(Describe));
             if (justUpdated && automatic)
@@ -81,8 +81,8 @@ internal static class LauncherRecovery
                 string guidance = !settingsError ? "" : canRestart
                     ? "\n\nCorrect and save your settings, then choose Start again."
                     : "\n\nCorrect your settings, then open Launcher again.";
-                string file = editPaths is [string path] && !issue.Detail.Contains(path, StringComparison.OrdinalIgnoreCase)
-                    ? $"\n\n{path}" : "";
+                string file = editFiles is [var source] && !issue.Detail.Contains(source.Path, StringComparison.OrdinalIgnoreCase)
+                    ? $"\n\n{source.Path}" : "";
                 text = $"{issue.Detail}{file}{guidance}\n\n{text}";
             }
             if (notice is not null)
@@ -109,7 +109,7 @@ internal static class LauncherRecovery
             };
             if (!showReview && recoveryIcon is not null)
                 page.Created += (_, _) => LauncherRecoveryIcon.SetWindowIcon(page.BoundDialog!.Handle, recoveryIcon);
-            var edit = editPaths.Length == 0 ? null : new TaskDialogButton(editPaths.Length == 1 ? "&Edit" : "&Edit…");
+            var edit = editFiles.Length == 0 ? null : new TaskDialogButton(editFiles.Length == 1 ? "&Edit" : "&Edit…");
             if (edit is not null)
                 page.Buttons.Add(edit);
             var restart = canRestart ? new TaskDialogButton("&Start again") : null;
@@ -175,7 +175,7 @@ internal static class LauncherRecovery
             page.DefaultButton = close;
             DeferReminders(installations);
             var choice = showReview
-                ? ShowPostSetupReview(page, close, automatic, recoveryIcon, issue is null, settingsError, edit, editPaths)
+                ? ShowPostSetupReview(page, close, automatic, recoveryIcon, issue is null, settingsError, edit, editFiles)
                 : TaskDialog.ShowDialog(page);
             if (restart is not null && choice == restart)
                 return new(ReviewAction.StartAgain);
@@ -274,7 +274,7 @@ internal static class LauncherRecovery
     }
 
     private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic,
-        Icon? recoveryIcon, bool canEvaluate, bool settingsError, TaskDialogButton? edit, string[] editPaths)
+        Icon? recoveryIcon, bool canEvaluate, bool settingsError, TaskDialogButton? edit, LauncherSettingsFile[] editFiles)
     {
         // The topmost dialog is modal within the Updater process. Launcher can
         // still be used, and the dialog closes before browsing or opening Setup.
@@ -327,12 +327,12 @@ internal static class LauncherRecovery
             };
             if (choice == edit)
             {
-                foreach (string path in editPaths)
-                    fileMenu.Items.Add(path.Replace("&", "&&"), null, (_, _) => OpenSettingsInEditor(form, path));
+                foreach (var file in editFiles)
+                    fileMenu.Items.Add(file.Path.Replace("&", "&&"), null, (_, _) => OpenSettingsInEditor(form, file));
                 button.Click += (_, _) =>
                 {
-                    if (editPaths.Length == 1)
-                        OpenSettingsInEditor(form, editPaths[0]);
+                    if (editFiles.Length == 1)
+                        OpenSettingsInEditor(form, editFiles[0]);
                     else
                         fileMenu.Show(button, new Point(0, button.Height));
                 };
@@ -361,24 +361,20 @@ internal static class LauncherRecovery
         });
     }
 
-    private static void OpenSettingsInEditor(Form form, string path)
+    private static void OpenSettingsInEditor(Form form, LauncherSettingsFile source)
     {
         try
         {
-            if (LauncherStartupMonitor.GetEditableSettingsPath(path) is not { } file)
+            if (LauncherStartupMonitor.GetEditableSettingsPath(source.Path) is not { } file)
                 throw new IOException("The settings file is no longer available.");
-            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"))
-            {
-                UseShellExecute = false
-            };
-            start.ArgumentList.Add(file);
-            using var editor = Process.Start(start) ?? throw new IOException("Windows could not start Notepad.");
+            var start = LauncherSettingsEditor.CreateStartInfo(source with { Path = file });
+            using var editor = Process.Start(start) ?? throw new IOException("Windows could not start the editor.");
             // Give the editor room to open over the review window.
             form.TopMost = false;
         }
         catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception)
         {
-            MessageBox.Show(form, $"Could not open the settings file.\n\n{path}\n\n{error.Message}",
+            MessageBox.Show(form, $"Could not open the settings file.\n\n{source.Path}\n\n{error.Message}",
                 UpdaterWindowTitle.Launcher, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
