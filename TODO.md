@@ -39,7 +39,8 @@
 - [x] Preserve the exact archive history during a same-byte repair from extracted files. Verified that changed managed bytes prevent stale history from being carried forward. Launcher commit `b907b55`.
 - [x] Verify the packaged **All users** archive restore in the Windows 10 VM with the offline QA catalog. The Updater restored 1.1.0.34 and its exact SVG Extractor from 1.1.0.35, preserved the profile and registration scope, relaunched Launcher, and marked only the rejected build skipped. See [Revert from verified archives](DESIGN.md#revert-from-verified-archives).
 - [x] Build the [archive Revert QA host](tests/Updater.ArchiveRevert.Qa/) against the normal Updater project and inject fixture HTTP responses at startup. Verified both catalog entries, downloads, and detached signatures with the new host.
-- [ ] After **Keep this version** on a Release update, clean up the retained executable for that installation once history identifies a recoverable signed archive. Verify that a later Revert can restore the previous version after cleanup.
+- [x] After **Keep this version** on a Release upgrade, retire the retained executable only after verifying both signed archives. A Windows installer fixture verified that cleanup preserves the receipt and settings, a same-byte repair leaves the retired copy absent, and a later archive Revert restores the previous executable and companion. See [Cleanup after accepting a Release](DESIGN.md#cleanup-after-accepting-a-release).
+- [ ] Verify **Keep this version** and later archive Revert from Start with a published signed Release in the Windows test VM, including the **All users** cleanup elevation prompt.
 - [ ] Expose verified reinstall or repair, rollback, and explicit uninstall through a scoped Launcher maintenance chooser. Verify discovery in Start, Settings, and Control Panel on Windows 10 and 11. See [Windows maintenance entry points](DESIGN.md#windows-maintenance-entry-points).
 
 ## Launcher startup
