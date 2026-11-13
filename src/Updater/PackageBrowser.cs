@@ -191,15 +191,10 @@ internal sealed class PackageBrowser : Form
             FindRevertArtifact(feed, registration, revertTarget.Version, revertTarget.Archive);
         if (revert is not null && !ProductInstaller.CanInstall(feed.Suite, revert, applicationScope))
             revert = null;
-        if (revert is not null && revertTarget?.Receipt is { ArchiveHistory: { } archiveHistory } receipt &&
-            applicationScope == receipt.Target.Scope && archiveHistory.Previous.Matches(revert) &&
-            !IsSkipped(revert) && LauncherArchiveRestore.CanRestore(receipt))
-        {
-            var current = feed.Artifacts.Where(artifact => archiveHistory.Current.Matches(artifact) &&
-                ProductInstaller.Supports(feed.Suite, artifact) && artifact.Version == receipt.Current.Version).Take(2).ToArray();
-            if (current.Length == 1)
-                archiveRestore = (receipt, current[0], revert);
-        }
+        if (revert is not null && revertTarget?.Receipt is { } receipt && applicationScope == receipt.Target.Scope &&
+            !IsSkipped(revert) && LauncherArchiveRestore.CanRestore(receipt) &&
+            LauncherArchiveRestore.FindPair(feed, receipt) is { } pair && ReferenceEquals(pair.Previous, revert))
+            archiveRestore = (receipt, pair.Current, revert);
         var initial = RefreshPackages(revert);
         if (initial is not null && (revertTarget is null || revert is not null))
         {

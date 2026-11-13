@@ -45,7 +45,8 @@ internal static class Program
         {
             LauncherRevertTarget? requested = null;
             return RunStandaloneRecovery(scope,
-                selected => LauncherRecovery.ShowStandalone(selected, receipt => requested = LauncherRevertTarget.FromReceipt(receipt)),
+                selected => LauncherRecovery.ShowStandalone(selected, receipt => requested = LauncherRevertTarget.FromReceipt(receipt),
+                    receipt => LauncherArchiveRestore.CleanupAfterKeep(receipt, createTransport, suiteLockHeld: false)),
                 target =>
                 {
                     var revert = requested;
@@ -157,7 +158,8 @@ internal static class Program
                 while (true)
                 {
                     var action = LauncherRecovery.ShowPending(selectedScope, receipt, automatic, receipt is null ? null : startupIssue,
-                        previous => revert = LauncherRevertTarget.FromReceipt(previous));
+                        previous => revert = LauncherRevertTarget.FromReceipt(previous),
+                        kept => LauncherArchiveRestore.CleanupAfterKeep(kept, createTransport, suiteLockHeld: true));
                     if (action != LauncherRecovery.ReviewAction.StartAgain || receipt is null ||
                         startupIssue?.RetryArguments is not { Length: > 0 } arguments)
                         return action;

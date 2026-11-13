@@ -83,7 +83,7 @@ When opening authenticated Launcher Setup, the Updater writes a fresh transactio
 
 The catalog offers **Skip build** and **Allow build** for Launcher installers when the selected installation can be identified. **Skip build** adds the immutable build ID to the list and excludes it from automatic selection and the **Recommended** highlight on every track. Manual download and installation remain available. **Allow build** removes that ID and deletes the value if the list becomes empty. If the preferences cannot be read, Updater suppresses automatic Launcher selection and the catalog displays the settings error.
 
-Prerelease Setup retains older executables. Registered Release Setup retains one verified previous executable when its numeric version and SHA-256 agree with the scoped update receipt. It keeps that file during a matching same-byte repair as well. **Keep this version** acknowledges the review. Cleanup of that retained file is a separate planned operation.
+Prerelease Setup retains older executables. Registered Release Setup retains one verified previous executable when its numeric version and SHA-256 agree with the scoped update receipt. **Keep this version** saves the review decision for the current Windows account. On an upgrade to a Release, Updater then attempts to retire the retained executable after verifying both exact signed archives against the live catalog. The local copy stays available when cleanup cannot complete.
 
 ### Startup watchdog
 
@@ -125,9 +125,11 @@ Setup keeps archive evidence and the installation generation beside `LastUpdate`
 
 The installed maintenance code treats the archived payloads as data. It revalidates the target, generation, manifest, and signed file inventories under the installation lock after graceful shutdown. It stages replacements and quarantines removable files on the installation volume, records a durable journal before publishing changes, and publishes the active alias last. Replay checks the saved and installed bytes before restoring file and registration state. Updater verifies the resulting receipt and executable before recording a skip.
 
-### Remaining recovery work
+### Cleanup after accepting a Release
 
-Release acceptance can remove the retained executable once the previous signed archive remains available to recover from history. The publisher can move a problematic build off a track while keeping its archive available for recovery. A future hard revocation would also need to block recovery from a cached copy.
+Updater verifies that the recorded archive pair can still be used for Revert and invokes the registered maintenance command. All users cleanup uses the same protected maintenance and elevation path as archive Revert. Maintenance checks the receipt, signed packages and Release metadata independently and removes only the exact retained executable. The existing receipt and archive history continue to support **Revert to …** from the Start menu recovery shortcut after acceptance and cleanup.
+
+The publisher can move a problematic build off a track while keeping its archive available for recovery. A future hard revocation would also need to block recovery from a cached copy.
 
 ### Windows maintenance entry points
 

@@ -18,13 +18,15 @@ internal static class LauncherRecovery
 
     private readonly record struct ReviewDialogResult(ReviewAction Action, LauncherRegisteredTarget? BrowseTarget = null);
 
-    internal static LauncherRegisteredTarget? ShowStandalone(InstallScope? scope, Action<LauncherUpdateReceipt>? browsePrevious = null) =>
+    internal static LauncherRegisteredTarget? ShowStandalone(InstallScope? scope, Action<LauncherUpdateReceipt>? browsePrevious = null,
+        Action<LauncherUpdateReceipt>? afterKeep = null) =>
         Show(scope is { } selected ? [selected] : [InstallScope.User, InstallScope.Machine],
-            pendingOnly: false, browsePrevious: browsePrevious).BrowseTarget;
+            pendingOnly: false, browsePrevious: browsePrevious, afterKeep: afterKeep).BrowseTarget;
 
     internal static ReviewAction ShowPending(InstallScope scope, LauncherUpdateReceipt? setupReceipt = null,
-        bool automatic = false, LauncherStartupIssue? startupIssue = null, Action<LauncherUpdateReceipt>? browsePrevious = null) =>
-        Show([scope], pendingOnly: true, setupReceipt, automatic, startupIssue, browsePrevious).Action;
+        bool automatic = false, LauncherStartupIssue? startupIssue = null, Action<LauncherUpdateReceipt>? browsePrevious = null,
+        Action<LauncherUpdateReceipt>? afterKeep = null) =>
+        Show([scope], pendingOnly: true, setupReceipt, automatic, startupIssue, browsePrevious, afterKeep).Action;
 
     internal static bool HasPendingReview(InstallScope scope) => ReadInstallation(scope).IsPending;
 
@@ -56,7 +58,8 @@ internal static class LauncherRecovery
     }
 
     private static ReviewDialogResult Show(InstallScope[] scopes, bool pendingOnly, LauncherUpdateReceipt? setupReceipt = null,
-        bool automatic = false, LauncherStartupIssue? startupIssue = null, Action<LauncherUpdateReceipt>? browsePrevious = null)
+        bool automatic = false, LauncherStartupIssue? startupIssue = null, Action<LauncherUpdateReceipt>? browsePrevious = null,
+        Action<LauncherUpdateReceipt>? afterKeep = null)
     {
         string? notice = null;
         while (true)
@@ -224,7 +227,10 @@ internal static class LauncherRecovery
             try
             {
                 if (LauncherReviewState.TryKeep(receipt))
+                {
+                    afterKeep?.Invoke(receipt);
                     return new(ReviewAction.Kept);
+                }
                 notice = "The installation changed during review. Verify the information below before choosing again.";
             }
             catch (Exception error) when (IsSettingsFailure(error))

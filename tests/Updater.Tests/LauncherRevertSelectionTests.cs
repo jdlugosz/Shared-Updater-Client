@@ -26,7 +26,7 @@ internal static class LauncherRevertSelectionTests
             "Select the exact previous version for the installed Launcher platform.");
         Check(PackageBrowser.FindRevertArtifact(Feed(siblingArtifacts), installed, previous) == (null, false),
             "Unrelated packages, another platform, and a nearby version cannot substitute.");
-        var newer = archived with { Build = "launcher-development-1-1-0-34", Version = current };
+        var newer = archived with { Build = "launcher-development-1-1-0-34", Version = current, Sha256 = Enumerable.Repeat((byte)1, 32).ToArray() };
         Check(PackageBrowser.FindRevertArtifact(Feed(newer), installed, current) == (null, false),
             "The active version cannot be offered as the previous build.");
         Check(PackageBrowser.FindRevertArtifact(Feed(newer), installed with { Version = previous }, current) == (newer, false),
@@ -36,6 +36,17 @@ internal static class LauncherRevertSelectionTests
             "Numerically equal versions with distinct build identities require a manual choice.");
         Check(PackageBrowser.FindRevertArtifact(Feed(archived), null, previous) == (null, false),
             "The selection requires an identified Launcher installation.");
+
+        var target = new LauncherRegisteredTarget(InstallScope.Machine, @"C:\Program Files\Długosz\Launcher", "", current);
+        var receipt = new LauncherUpdateReceipt(Guid.NewGuid(), DateTimeOffset.UtcNow, new(previous, ""), new(current, ""),
+            target, LauncherActiveState.MatchesReceipt,
+            new(LauncherArchiveIdentity.FromArtifact(newer), LauncherArchiveIdentity.FromArtifact(archived)));
+        Check(LauncherArchiveRestore.FindPair(Feed(newer, archived, duplicate), receipt) == (newer, archived),
+            "Match both exact signed archives despite a different build with the same version.");
+        Check(LauncherArchiveRestore.FindPair(Feed(newer, duplicate), receipt) is null &&
+            LauncherArchiveRestore.FindPair(Feed(archived), receipt) is null &&
+            LauncherArchiveRestore.FindPair(Feed(newer, archived, archived), receipt) is null,
+            "Missing or ambiguous archive evidence cannot authorize cleanup or archive restore.");
     }
 
     private static void Check(bool condition, string message)

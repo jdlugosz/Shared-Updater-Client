@@ -42,14 +42,7 @@ internal static class LauncherRollback
             var start = MaintenanceCommand(target, archives is null ? "QuickRollback" : "ArchiveRollback");
             start.RedirectStandardOutput = true;
             start.StandardOutputEncoding = Encoding.UTF8;
-            start.ArgumentList.Add("-ExpectedTransactionId");
-            start.ArgumentList.Add(expected.TransactionId.ToString("N"));
-            if (archives is not null)
-            {
-                foreach (string argument in new[] { "-SourceArchive", archives.Previous.Zip, "-SourceSignature", archives.Previous.Signature,
-                    "-CurrentArchive", archives.Current.Zip, "-CurrentSignature", archives.Current.Signature })
-                    start.ArgumentList.Add(argument);
-            }
+            AddArchiveArguments(start, expected.TransactionId, archives);
             using var maintenance = Process.Start(start) ?? throw new IOException("Windows did not start Launcher maintenance.");
             Task<string> report = maintenance.StandardOutput.ReadToEndAsync();
             maintenance.WaitForExit();
@@ -118,6 +111,18 @@ internal static class LauncherRollback
             command.ArgumentList.Add(target.UserSid);
         }
         return command;
+    }
+
+    internal static void AddArchiveArguments(ProcessStartInfo command, Guid transactionId, LauncherRestoreArchives? archives)
+    {
+        command.ArgumentList.Add("-ExpectedTransactionId");
+        command.ArgumentList.Add(transactionId.ToString("N"));
+        if (archives is not null)
+        {
+            foreach (string argument in new[] { "-SourceArchive", archives.Previous.Zip, "-SourceSignature", archives.Previous.Signature,
+                "-CurrentArchive", archives.Current.Zip, "-CurrentSignature", archives.Current.Signature })
+                command.ArgumentList.Add(argument);
+        }
     }
 
     internal static bool MatchesRestoration(LauncherUpdateReceipt expected, LauncherRollbackReceipt? restored) =>
