@@ -341,11 +341,7 @@ internal static class UpdaterSelfInstall
 
         // Only this private, still-locked copy has passed both the digest and signer checks.
         File.Delete(setup + ":Zone.Identifier");
-        string scope = installed.Scope == InstallScope.Machine ? "PerMachine" : "PerUser";
-        var command = ProcessCommand(setup, "/norestart", $"UpdaterUpgradeScope={scope}");
-        if (!manual)
-            command.ArgumentList.Insert(0, "/passive");
-        using var process = Process.Start(command);
+        using var process = Process.Start(SetupCommand(setup, installed.Scope, manual));
         if (process is null)
         {
             detail = "Windows did not start Updater Setup.";
@@ -368,6 +364,16 @@ internal static class UpdaterSelfInstall
             ? "Setup exited successfully, but the installed Updater version could not be verified."
             : $"Updater Setup exited with error 0x{process.ExitCode:X8}.";
         return SetupResult.Failed;
+    }
+
+    internal static ProcessStartInfo SetupCommand(string setup, InstallScope scope, bool manual)
+    {
+        string upgradeScope = scope == InstallScope.Machine ? "PerMachine" : "PerUser";
+        var command = ProcessCommand(setup, "/norestart", $"UpdaterUpgradeScope={upgradeScope}");
+        // Let the user confirm an all-users upgrade in Setup before Burn requests elevation.
+        if (!manual && scope == InstallScope.User)
+            command.ArgumentList.Insert(0, "/passive");
+        return command;
     }
 
     // Burn can return a Win32 status directly or as an HRESULT.

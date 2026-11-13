@@ -157,7 +157,8 @@ try {
         '-d', "IdentityActionPath=$(Join-Path $PSScriptRoot $identityDll)", '-o', $msi, $msiSource))
     if ($SignArtifact) {
         $null = Invoke-ArtifactSigning $msi
-        $bundle = Join-Path $workDir 'UnsignedBundle.exe'
+        # Burn retains the build-time filename for its elevated and cached engine.
+        $bundle = Join-Path $workDir ([IO.Path]::GetFileName($setup))
     }
     Invoke-BuildTool $Wix ($wixBuild + @('-ext', $BalExtension,
         '-d', 'DisplayName=Shared Updater Client Setup',

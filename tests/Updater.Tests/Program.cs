@@ -29,6 +29,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Automatic Launcher upgrades go straight to Setup when supported", () => RunSync(ChooseUpdatePresentation)),
     ("Beta also follows newer releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
     ("Updater builds use the running version and their own development track", () => RunSync(ChooseUpdaterUpgrade)),
+    ("All-users Updater Setup stays interactive before elevation", () => RunSync(CheckUpdaterSetupCommand)),
     ("The browser toggles Updater Client entries and keeps application downloads", () => RunSync(FilterUpdaterArtifacts)),
     ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
     ("Durable tracks are remembered and ephemeral tracks are only shown while offered", () => RunSync(CollectTracks)),
@@ -82,6 +83,24 @@ static Task RunSync(Action action)
 {
     action();
     return Task.CompletedTask;
+}
+
+static void CheckUpdaterSetupCommand()
+{
+    const string setup = "SharedUpdaterClient-Setup.exe";
+    foreach (bool manual in new[] { false, true })
+    {
+        var machine = UpdaterSelfInstall.SetupCommand(setup, InstallScope.Machine, manual);
+        Require(machine.FileName == setup && machine.ArgumentList.SequenceEqual(["/norestart", "UpdaterUpgradeScope=PerMachine"]),
+            "All-users Setup must show its interactive confirmation and retain machine scope.");
+    }
+
+    var automaticUser = UpdaterSelfInstall.SetupCommand(setup, InstallScope.User, manual: false);
+    Require(automaticUser.ArgumentList.SequenceEqual(["/passive", "/norestart", "UpdaterUpgradeScope=PerUser"]),
+        "Automatic per-user Setup must retain passive mode and user scope.");
+    var manualUser = UpdaterSelfInstall.SetupCommand(setup, InstallScope.User, manual: true);
+    Require(manualUser.ArgumentList.SequenceEqual(["/norestart", "UpdaterUpgradeScope=PerUser"]),
+        "Manual per-user Setup must retain interactive mode and user scope.");
 }
 
 static string FeedFixture() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "launcher.atom"));

@@ -34,7 +34,7 @@ A participating application such as TheaterClock can offer a signed scoped insta
 
 Select the small **ⓘ** at the top right to show the running Updater Client version and its published packages. Select the version text to hide that section again. If a newer eligible build is offered while the section is hidden, **Updater Client update available** opens it and selects that build. The prerelease Updater follows its own `development` track. A newer compatible scoped Setup is recommended and offers **Install…**. The Updater verifies Setup, closes so it can be replaced, and reopens the manual check when Setup finishes. You can also download Setup, close the Updater, and run it yourself.
 
-A due automatic check installs an eligible Updater upgrade first, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. Windows may request elevation for an all-users installation.
+A due automatic check handles an eligible Updater upgrade first, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. For an all-users upgrade, Setup waits for you to choose **Install** before requesting administrator approval.
 
 ## Review a Launcher update
 
