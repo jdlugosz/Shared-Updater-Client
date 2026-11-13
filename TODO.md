@@ -5,7 +5,7 @@
 - [x] Publish signed Launcher 1.1.0.37 and Updater Client 1.0.23 to the development catalog. The public Atom feed, Launcher ZIP and detached signature, and Updater Setup matched staging. Launcher 1.1.0.37 is the first live archive Revert baseline.
 - [x] Establish the Windows 10 live baseline with Updater Client 1.0.23 and Launcher 1.1.0.37. The All users installation recorded the exact signed .37 archive identity, and all three installed executables matched the package.
 - [x] Publish signed Launcher 1.1.0.39 with separate product and file versions. The public feed, both ZIPs, and their detached signatures matched staging. Launcher source commit `8bbfceb`, catalog commit `e4e3872`.
-- [ ] Verify Revert through the live development catalog once two consecutive Launcher packages carry signed archive metadata. Confirm that the client can retrieve both exact archives over HTTPS and restore the prior version. The Windows 10 VM already verified the restore itself using private fixtures.
+- [x] Verify archive Revert through the live HTTPS development catalog on Windows 10 with Updater Client 1.0.23. The 1.1.0.39 review recorded the exact .37 and .39 archives. Revert restored .37 and both companion executables byte for byte, preserved the All users installation and profile files, restarted Launcher, and skipped .39 for that installation.
 
 ## Launcher installer and Windows verification
 
