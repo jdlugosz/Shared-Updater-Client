@@ -3,6 +3,7 @@
 ## Next development publication
 
 - [x] Publish signed Launcher 1.1.0.37 and Updater Client 1.0.23 to the development catalog. The public Atom feed, Launcher ZIP and detached signature, and Updater Setup matched staging. Launcher 1.1.0.37 is the first live archive Revert baseline.
+- [ ] Establish the Windows 10 live baseline by installing Updater Client 1.0.23 and Launcher 1.1.0.37 from the live catalog, then confirming Setup recorded the exact signed .37 archive identity.
 - [ ] Verify Revert through the live development catalog once two consecutive Launcher packages carry signed archive metadata. Confirm that the client can retrieve both exact archives over HTTPS and restore the prior version. The Windows 10 VM already verified the restore itself using private fixtures.
 
 ## Launcher installer and Windows verification
@@ -34,6 +35,7 @@
 - [ ] Finish the packaged startup watchdog checks. Cover successful readiness on Windows 11, and verify the watchdog UI for early exit, late readiness, declining Start, and multiple restored drawers with distinct configurations on Windows 10 and 11.
 - [x] Record the catalog archive identity for verified Updater-driven version changes. Prefer that exact prior archive when Revert opens the catalog and a matching prior record exists.
 - [x] Record the exact signed archives and restore the previous Launcher when quick revert is unavailable. Preserve the profile and unowned files, journal the transaction, and record the rejected build only after verifying the result. See [Revert from verified archives](DESIGN.md#revert-from-verified-archives).
+- [x] Preserve the exact archive history during a same-byte repair from extracted files. Verified that changed managed bytes prevent stale history from being carried forward. Launcher commit `b907b55`.
 - [x] Verify the packaged **All users** archive restore in the Windows 10 VM with the offline QA catalog. The Updater restored 1.1.0.34 and its exact SVG Extractor from 1.1.0.35, preserved the profile and registration scope, relaunched Launcher, and marked only the rejected build skipped. See [Revert from verified archives](DESIGN.md#revert-from-verified-archives).
 - [x] Build the [archive Revert QA host](tests/Updater.ArchiveRevert.Qa/) against the normal Updater project and inject fixture HTTP responses at startup. Verified both catalog entries, downloads, and detached signatures with the new host.
 - [ ] After **Keep this version** on a Release update, clean up the retained executable for that installation once history identifies a recoverable signed archive. Verify that a later Revert can restore the previous version after cleanup.

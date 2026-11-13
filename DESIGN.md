@@ -107,7 +107,7 @@ When quick rollback is unavailable, **Revert to …** in the pending review open
 
 With a previous archive hint, the catalog selects only the exact matching installer. Without a hint, it selects a unique compatible previous version when offered. The user chooses **Install…** and the original installation scope in Setup. The package follows normal download verification and Setup. The hint supplies catalog selection only. Archive restoration and its independent maintenance checks are described below.
 
-Numbered Launcher packages currently stamp their version and build provenance into the bundled SVG Extractor. A change to that EXE counts as a companion change and needs the archive restore path below.
+Express Revert compares actual managed companion hashes. The SVG Extractor has its own file version and can remain byte-identical across numbered Launcher packages. A change to it, LauncherDrop, or any other managed companion still requires the archive restore path below.
 
 After confirmation, Updater runs the installed maintenance command for the selected registration. The command takes the expected transaction ID and derives the destination and previous version from that receipt. Machine rollback uses the protected Program Files installation and requests elevation for the file and registration work. It stops the scoped instances, retains their restart arguments, and rechecks the active and previous executables and managed companions under the install lock. It changes the executable alias, registration, and manifest while preserving profile and companion files. On a handled failure, it restores the prior state from its staged backups.
 
