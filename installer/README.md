@@ -11,7 +11,7 @@ Setup is a single executable with the MSI embedded. It checks for a compatible x
 
 The standalone MSI is available for direct installation or deployment to machines that already have a compatible runtime. For a fresh install on a machine missing the runtime, it reports the missing prerequisite and directs the user to Setup.
 
-Application installers own their Start menu recovery shortcuts. Each link invokes the shared `Updater.exe` with that application's suite and installation scope and uses the application's artwork. An upgrade from Updater 1.0.16 removes the old MSI-owned Launcher shortcut through the normal Windows Installer upgrade.
+Launcher Setup owns its Start menu recovery shortcut. It invokes the shared `Updater.exe` with `launcher --recovery --scope user` or `launcher --recovery --scope machine` and uses Launcher artwork. An upgrade from Updater 1.0.16 removes the old MSI-owned Launcher shortcut through the normal Windows Installer upgrade. See the [application integration guide](../INTEGRATION.md) for the caller and Setup contracts.
 
 The installer writes `ExecutablePath` and `Version` to `Software\Długosz\Updater\Client` in the 64-bit view of the matching hive. **All users** creates a machine UUIDv4 as the unnamed `REG_SZ` value at `HKLM\Software\Długosz\Updater` when absent. **Just me** creates a per-user UUIDv4 in HKCU only if both hives lack an ID. Existing IDs, including Nil, survive repair, upgrade, and uninstall. When both IDs are present, all checks use the machine ID.
 
@@ -58,7 +58,7 @@ $wix = (Resolve-Path ..\.local\wix7\wix.exe).Path
 Pop-Location
 ```
 
-The build outputs one MSI and one Setup executable under `installer\bin\<version>`. When updating the prerequisite, update `desktop-runtime-x64.json` from Microsoft’s release metadata and check the matching download size and SHA-512. The MSI’s minimum version comes from the updater’s published runtime configuration. [Microsoft download verification](https://learn.microsoft.com/en-us/dotnet/core/install/windows#verify-the-download)
+The build outputs one MSI and one Setup executable under `installer\bin\<version>`. Pass the intended three-component `-Version` explicitly for a publication. The script's default is for local builds. The supplied version is used by the updater assembly, MSI, bundle, and output filenames. When updating the prerequisite, update `desktop-runtime-x64.json` from Microsoft’s release metadata and check the matching download size and SHA-512. The MSI’s minimum version comes from the updater’s published runtime configuration. [Microsoft download verification](https://learn.microsoft.com/en-us/dotnet/core/install/windows#verify-the-download)
 
 The default build produces unsigned local test packages. For a public release, pass a signing command as `-SignArtifact` to the same build invocation. It receives the full path of each file and must sign and timestamp it in place. Build signs the MSI before embedding it, signs the detached Burn engine, then signs the reassembled Setup executable. [WiX signing](https://docs.firegiant.com/wix/tools/signing/)
 
@@ -77,9 +77,18 @@ The signed build verifies trust and timestamp on all three signatures. It puts t
 
 For prerelease testing, use the separate self-signed development certificate with `-SignArtifact`. Keep the development Setup in a `*-prerelease` download directory and its URL and certificate pin in a development-only Launcher build. Testers verify the public certificate's fingerprint with the release operator and explicitly trust it in their own Windows test account. Keep the formal release credential with the release operator and provide its signing command only for the formal release.
 
-Pass the public DER certificate as `-LauncherArchiveSigningCertificate` to enable **Install** for compatible Launcher ZIPs. The publisher signs each Launcher ZIP and serves the raw RSA PKCS#1 SHA-256 signature at the enclosure URL plus `.sig`. Keep the private signing key with the release operator. Builds without a Launcher publisher certificate offer the save-only download action.
+Pass the public DER RSA certificate as `-LauncherArchiveSigningCertificate` to enable **Install** for compatible Launcher and generic product ZIPs. Supply the additional Release archive certificate as `-LauncherArchiveReleaseSigningCertificate`. Both ZIP layouts accept a signature from either configured key. The publisher signs each ZIP and serves the raw RSA PKCS#1 SHA-256 signature at the enclosure path plus `.sig`. The Release archive signer can have its own key if the Authenticode signer only signs Windows binaries. With no archive pin configured, the Updater can still save ZIPs.
 
-Pass `-UpdaterSetupSigningCertificate` with the public DER certificate of the approved Setup signer to enable automatic Updater self-update. The same public certificate can be supplied for both parameters when the publisher uses it for both purposes. Automatic handoff requires a newer Windows x64 Setup on `development` with `requires = ["scoped-updater-setup"]` in the catalog, and Windows must trust its Authenticode signature. Use that requirement only for signed Setup builds that honor the explicit upgrade scope. The handoff uses the existing scope and allows Windows to request elevation as usual.
+Pass the public DER Setup certificates as `-UpdaterSetupSigningCertificate` and `-UpdaterSetupReleaseSigningCertificate`. Either pin enables Updater self-update. The same certificate file can be supplied for archive and Setup verification when its publisher uses the key for both. An eligible Windows x64 Setup on `development` or `release` needs `requires = ["scoped-updater-setup"]` for an integrated handoff. Windows must trust its Authenticode signature, and the verified signer must match one of the built-in Setup pins. The handoff uses the existing scope and allows Windows to request elevation as usual.
+
+The catalog track does not assign a signing key. For Public Beta, build the Updater with both signing identities configured and verify a Launcher ZIP and an Updater Setup from each identity before publication. Include both archive pins in the Launcher builds that form the Public Beta recovery baseline. Use the Public Beta baseline and later signed packages for rollback qualification.
+
+## Publish the client
+
+1. Build the intended version with the archive and self-update pins for that distribution. Check the signing output and test Setup and the installed executable on a disposable Windows VM.
+2. Compute length and SHA-256 on the final signed Setup EXE. Publish that exact file at its versioned HTTPS URL and update the standalone download page as appropriate. Match the published catalog version, signed Setup's product version, and the installed updater assembly's file version for integrated self-update.
+3. Add the Setup to the `shared-updater` package and include that package in participating suites. Assign `development` or `release` in each suite that should offer self-update. The Updater gives an eligible Development build priority and considers Release when Development has no eligible upgrade. Use the server's [catalog publication procedure](../../Shared-Updater-Server/docs/catalog.md) to stage and verify the download and feed before activating it.
+4. Verify a manual handoff from an older trusted client in the same scope. Also verify a due automatic check resumes the original suite after Setup. During a signer transition, older clients can launch integrated Setup only when the Setup matches their embedded pin. Keep a signed standalone download available for manual installation.
 
 ## Clean VM check
 
@@ -90,4 +99,4 @@ Pass `-UpdaterSetupSigningCertificate` with the public DER certificate of the ap
 5. On a fresh snapshot, choose All users and use the same registry check with HKLM.
 6. Open a newer Setup over each installed scope. Verify the first page shows the existing scope and the upgrade keeps the executable and discovery registration in that scope.
 7. With a machine ID present and the per-user ID absent, install **Just me** and verify that HKCU still has no default UUID. If an older test left IDs in both hives, verify that a check uses the HKLM ID and the HKCU value survives.
-8. Upgrade from Updater 1.0.16 in each scope. Verify the old flat Launcher recovery shortcut is removed. With a current Launcher installation, verify the shortcut in the **Długosz Launcher** Start menu folder opens recovery independently of Launcher.
+8. Upgrade from Updater 1.0.16 in each scope. Verify the old flat Launcher recovery shortcut is removed. With a current Launcher installation, verify **Launcher Update History and Recovery** in the **Długosz** Start menu folder opens independently of Launcher.

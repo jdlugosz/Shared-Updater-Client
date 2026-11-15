@@ -12,13 +12,24 @@ internal static class UpdaterSetupSignature
     private const uint StateClose = 2;
     private const uint CheckRevocationExceptRoot = 0x80;
     private const uint DisableMd2Md4 = 0x2000;
-    private static readonly byte[]? Publisher = ReadPublisher();
+#if UPDATER_SETUP_USES_LAUNCHER_SIGNER
+    private const string PublisherResource = "SharedUpdater.LauncherArchiveSigner.cer";
+#else
+    private const string PublisherResource = "SharedUpdater.UpdaterSetupSigner.cer";
+#endif
+#if UPDATER_SETUP_RELEASE_USES_LAUNCHER_RELEASE_SIGNER
+    private const string ReleasePublisherResource = "SharedUpdater.LauncherArchiveReleaseSigner.cer";
+#else
+    private const string ReleasePublisherResource = "SharedUpdater.UpdaterSetupReleaseSigner.cer";
+#endif
+    private static readonly byte[]? Publisher = ReadPublisher(PublisherResource);
+    private static readonly byte[]? ReleasePublisher = ReadPublisher(ReleasePublisherResource);
 
-    internal static bool Available => Publisher is not null;
+    internal static bool Available => Publisher is not null || ReleasePublisher is not null;
 
     internal static bool IsTrusted(FileStream setup)
     {
-        if (Publisher is null)
+        if (!Available)
             return false;
 
         var path = Marshal.StringToCoTaskMemUni(setup.Name);
@@ -62,7 +73,7 @@ internal static class UpdaterSetupSignature
                 return false;
             byte[] der = new byte[leaf.Length];
             Marshal.Copy(leaf.Encoded, der, 0, der.Length);
-            return CryptographicOperations.FixedTimeEquals(SHA256.HashData(der), Publisher);
+            return MatchesPublisher(SHA256.HashData(der), Publisher, ReleasePublisher);
         }
         finally
         {
@@ -77,13 +88,12 @@ internal static class UpdaterSetupSignature
         }
     }
 
-    private static byte[]? ReadPublisher()
+    internal static bool MatchesPublisher(ReadOnlySpan<byte> evaluatedSigner, byte[]? publisher, byte[]? releasePublisher) =>
+        (publisher is not null && CryptographicOperations.FixedTimeEquals(evaluatedSigner, publisher)) ||
+        (releasePublisher is not null && CryptographicOperations.FixedTimeEquals(evaluatedSigner, releasePublisher));
+
+    private static byte[]? ReadPublisher(string resourceName)
     {
-#if UPDATER_SETUP_USES_LAUNCHER_SIGNER
-        const string resourceName = "SharedUpdater.LauncherArchiveSigner.cer";
-#else
-        const string resourceName = "SharedUpdater.UpdaterSetupSigner.cer";
-#endif
         using var certificate = typeof(UpdaterSetupSignature).Assembly
             .GetManifestResourceStream(resourceName);
         return certificate is null ? null : SHA256.HashData(certificate);

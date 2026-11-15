@@ -174,7 +174,7 @@ internal sealed class UpdateTransport : IDisposable
         }
     }
 
-    internal async Task<byte[]> DownloadSignatureAsync(Uri archiveUri, int signatureLength, CancellationToken cancellationToken)
+    internal async Task<byte[]> DownloadSignatureAsync(Uri archiveUri, IReadOnlySet<int> signatureLengths, CancellationToken cancellationToken)
     {
         var signatureUri = new UriBuilder(archiveUri) { Path = archiveUri.AbsolutePath + ".sig", Fragment = "" }.Uri;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -188,15 +188,18 @@ internal sealed class UpdateTransport : IDisposable
                 throw new UpdateException("The publisher has not supplied an installer archive signature.");
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new UpdateException($"The signature server returned HTTP {(int)response.StatusCode}.");
-            if (response.Content.Headers.ContentLength is long length && length != signatureLength)
+            int maximumLength = signatureLengths.Max();
+            if (response.Content.Headers.ContentLength is long length &&
+                (length > maximumLength || !signatureLengths.Contains((int)length)))
                 throw new UpdateException("The installer archive signature has an invalid length.");
 
             using var input = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-            var buffer = new byte[signatureLength + 1];
+            var buffer = new byte[maximumLength + 1];
             var count = await input.ReadAtLeastAsync(buffer, buffer.Length, false, deadline.Token).ConfigureAwait(false);
-            if (count != signatureLength)
+            if (!signatureLengths.Contains(count) ||
+                (response.Content.Headers.ContentLength is long expected && count != expected))
                 throw new UpdateException("The installer archive signature has an invalid length.");
-            return buffer[..signatureLength];
+            return buffer[..count];
         }
         catch (HttpRequestException)
         {

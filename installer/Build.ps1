@@ -11,48 +11,46 @@ param(
     [string] $BootstrapperInclude = "$PSScriptRoot\..\.local\installer\wixtoolset.bootstrapperapplicationapi-7.0.1\build\native\include",
     [scriptblock] $SignArtifact,
     [string] $LauncherArchiveSigningCertificate,
-    [string] $UpdaterSetupSigningCertificate
+    [string] $UpdaterSetupSigningCertificate,
+    [string] $LauncherArchiveReleaseSigningCertificate,
+    [string] $UpdaterSetupReleaseSigningCertificate
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $BaFunctionsInclude = (Resolve-Path -LiteralPath $BaFunctionsInclude).Path
 $BootstrapperInclude = (Resolve-Path -LiteralPath $BootstrapperInclude).Path
-if ($LauncherArchiveSigningCertificate) {
-    $LauncherArchiveSigningCertificate = (Resolve-Path -LiteralPath $LauncherArchiveSigningCertificate).Path
-    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($LauncherArchiveSigningCertificate) -ne 'Cert') {
-        throw 'Use the public DER certificate for Launcher archive verification.'
+function Resolve-VerificationCertificate {
+    param([string] $Path, [string] $Option, [switch] $RequireRsa)
+
+    if (!$Path) { return }
+    $Path = (Resolve-Path -LiteralPath $Path).Path
+    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($Path) -ne 'Cert') {
+        throw "$Option requires a public DER certificate."
     }
-    $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($LauncherArchiveSigningCertificate))
-    $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($LauncherArchiveSigningCertificate)
+    $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($Path))
+    $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($Path)
     try {
-        if ($publisher.HasPrivateKey -or $encoded -ne [Convert]::ToBase64String($publisher.RawData)) {
-            throw 'Use a DER file containing only the public Launcher archive certificate.'
+        if ($publisher.HasPrivateKey -or $encoded -cne [Convert]::ToBase64String($publisher.RawData)) {
+            throw "$Option requires a DER file containing only the public certificate."
         }
-        $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($publisher)
-        if (!$rsa) { throw 'The Launcher archive certificate must have an RSA public key.' }
-        $rsa.Dispose()
+        if ($RequireRsa) {
+            $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($publisher)
+            if (!$rsa) { throw "$Option requires a certificate with an RSA public key." }
+            $rsa.Dispose()
+        }
+        return $Path
     }
     finally {
         $publisher.Dispose()
     }
 }
 
-if ($UpdaterSetupSigningCertificate) {
-    $UpdaterSetupSigningCertificate = (Resolve-Path -LiteralPath $UpdaterSetupSigningCertificate).Path
-    if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($UpdaterSetupSigningCertificate) -ne 'Cert') {
-        throw 'Use the public DER certificate for Updater Setup verification.'
-    }
-    $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($UpdaterSetupSigningCertificate)
-    try {
-        $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($UpdaterSetupSigningCertificate))
-        if ($publisher.HasPrivateKey -or $encoded -cne [Convert]::ToBase64String($publisher.RawData)) {
-            throw 'Use a DER file containing only the public Updater Setup certificate.'
-        }
-    }
-    finally {
-        $publisher.Dispose()
-    }
+$verificationCertificates = [ordered]@{
+    LauncherArchiveSigningCertificate = Resolve-VerificationCertificate $LauncherArchiveSigningCertificate '-LauncherArchiveSigningCertificate' -RequireRsa
+    LauncherArchiveReleaseSigningCertificate = Resolve-VerificationCertificate $LauncherArchiveReleaseSigningCertificate '-LauncherArchiveReleaseSigningCertificate' -RequireRsa
+    UpdaterSetupSigningCertificate = Resolve-VerificationCertificate $UpdaterSetupSigningCertificate '-UpdaterSetupSigningCertificate'
+    UpdaterSetupReleaseSigningCertificate = Resolve-VerificationCertificate $UpdaterSetupReleaseSigningCertificate '-UpdaterSetupReleaseSigningCertificate'
 }
 
 function Invoke-BuildTool {
@@ -118,11 +116,8 @@ try {
     if ($NuGetConfig) {
         $publishArgs += "-p:RestoreConfigFile=$NuGetConfig"
     }
-    if ($LauncherArchiveSigningCertificate) {
-        $publishArgs += "-p:LauncherArchiveSigningCertificate=$LauncherArchiveSigningCertificate"
-    }
-    if ($UpdaterSetupSigningCertificate) {
-        $publishArgs += "-p:UpdaterSetupSigningCertificate=$UpdaterSetupSigningCertificate"
+    foreach ($pin in $verificationCertificates.GetEnumerator()) {
+        if ($pin.Value) { $publishArgs += "-p:$($pin.Key)=$($pin.Value)" }
     }
     Invoke-BuildTool $DotNet $publishArgs
 

@@ -6,25 +6,39 @@ namespace SharedUpdater;
 internal static class LauncherArchiveSignature
 {
     private const string CertificateResource = "SharedUpdater.LauncherArchiveSigner.cer";
+    private const string ReleaseCertificateResource = "SharedUpdater.LauncherArchiveReleaseSigner.cer";
 
-    internal static bool Available => typeof(LauncherArchiveSignature).Assembly.GetManifestResourceInfo(CertificateResource) is not null;
+    internal static bool Available => HasResource(CertificateResource) || HasResource(ReleaseCertificateResource);
+
+    private static bool HasResource(string name) =>
+        typeof(LauncherArchiveSignature).Assembly.GetManifestResourceInfo(name) is not null;
 
     internal static async Task<byte[]> VerifyAsync(UpdateTransport transport, Artifact artifact, Stream pinnedArchive,
         CancellationToken cancellationToken)
     {
-        using var resource = typeof(LauncherArchiveSignature).Assembly.GetManifestResourceStream(CertificateResource)
-            ?? throw new UpdateException("This updater build has no package signing certificate.");
+        using var prerelease = ReadPublisher(CertificateResource);
+        using var release = ReadPublisher(ReleaseCertificateResource);
+        RSA[] publishers = [.. new[] { prerelease, release }.OfType<RSA>()];
+        return await VerifyAsync(transport, artifact, pinnedArchive, publishers, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static RSA? ReadPublisher(string name)
+    {
+        using var resource = typeof(LauncherArchiveSignature).Assembly.GetManifestResourceStream(name);
+        if (resource is null)
+            return null;
         using var encodedCertificate = new MemoryStream();
         resource.CopyTo(encodedCertificate);
         using var certificate = X509CertificateLoader.LoadCertificate(encodedCertificate.ToArray());
-        using var publisher = certificate.GetRSAPublicKey()
+        return certificate.GetRSAPublicKey()
             ?? throw new UpdateException("The package signing certificate has no RSA key.");
-        return await VerifyAsync(transport, artifact, pinnedArchive, publisher, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<byte[]> VerifyAsync(UpdateTransport transport, Artifact artifact, Stream pinnedArchive,
-        RSA publisher, CancellationToken cancellationToken)
+        IReadOnlyList<RSA> publishers, CancellationToken cancellationToken)
     {
+        if (publishers.Count == 0)
+            throw new UpdateException("This updater build has no package signing certificate.");
         if (pinnedArchive.Length != artifact.Size)
             throw new UpdateException("The installer archive no longer matches its published size.");
 
@@ -33,12 +47,16 @@ internal static class LauncherArchiveSignature
         if (!CryptographicOperations.FixedTimeEquals(hash, artifact.Sha256))
             throw new UpdateException("The installer archive no longer matches its published digest.");
 
-        var signature = await transport.DownloadSignatureAsync(artifact.DownloadUri, (publisher.KeySize + 7) / 8,
+        var signatureLengths = publishers.Select(SignatureLength).ToHashSet();
+        var signature = await transport.DownloadSignatureAsync(artifact.DownloadUri, signatureLengths,
             cancellationToken).ConfigureAwait(false);
-        if (!publisher.VerifyHash(hash, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
-            throw new UpdateException("The installer archive is not signed by the trusted publisher.");
+        if (!publishers.Any(publisher => SignatureLength(publisher) == signature.Length &&
+            publisher.VerifyHash(hash, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)))
+            throw new UpdateException("The installer archive is not signed by a trusted publisher.");
 
         pinnedArchive.Position = 0;
         return signature;
     }
+
+    private static int SignatureLength(RSA publisher) => (publisher.KeySize + 7) / 8;
 }

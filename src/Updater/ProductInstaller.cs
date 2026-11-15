@@ -165,6 +165,7 @@ internal static class ProductInstaller
 
         string package = PackageDirectoryName(artifact);
         string prefix = package + "/";
+        string? nativeLauncherSetup = UsesLegacyLauncherLayout(artifact) ? prefix + "Launcher Setup.exe" : null;
         var files = new Dictionary<string, (ZipArchiveEntry Entry, bool Directory)>(StringComparer.OrdinalIgnoreCase);
         long remaining = MaximumExpandedBytes;
         foreach (var entry in archive.Entries)
@@ -201,8 +202,8 @@ internal static class ProductInstaller
 
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             await ExtractFileAsync(entry, destination, buffer, cancellationToken).ConfigureAwait(false);
-            // The caller has authenticated the whole ZIP before staging this private entry point.
-            if (name != EntryPoint)
+            // The caller has authenticated the whole ZIP before staging these private setup entry points.
+            if (name != EntryPoint && name != nativeLauncherSetup)
             {
                 await File.WriteAllTextAsync(destination + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n",
                     cancellationToken).ConfigureAwait(false);

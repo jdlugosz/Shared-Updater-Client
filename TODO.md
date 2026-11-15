@@ -1,5 +1,10 @@
 # Shared Updater Client TODO
 
+## Public Beta readiness
+
+- [ ] Configure the actual Release verification certificates alongside the prerelease certificates. Verify signed Launcher ZIPs and Updater Setup EXEs from both identities before publishing Public Beta.
+- [ ] Verify mixed-signer Launcher rollback using the Public Beta baseline and later builds. Earlier builds are outside the rollback qualification scope.
+
 ## Next development publication
 
 - [x] Publish signed Launcher 1.1.0.37 and Updater Client 1.0.23 to the development catalog. The public Atom feed, Launcher ZIP and detached signature, and Updater Setup matched staging. Launcher 1.1.0.37 is the first live archive Revert baseline.
@@ -53,7 +58,7 @@
 
 ## Completed Updater work
 
-- [x] Offer the verified Updater Setup handoff from a manual check and resume the original interactive check after Setup. See [the self-update design](DESIGN.md#proposed-updater-distribution-and-self-update).
+- [x] Offer the verified Updater Setup handoff from a manual check and resume the original interactive check after Setup. See [the self-update reference](DESIGN.md#updater-distribution-and-self-update).
 - [x] Show a bold **Updater Client update available** link beside **ⓘ** when a newer eligible build is offered and the section is collapsed. Selecting the link opens the section and selects the update.
 - [x] Launch Launcher Setup from **Install…** without opening a console.
 - [x] Record the last installed version change, review acknowledgement, and manually skipped builds. See [local storage](DESIGN.md#local-storage).

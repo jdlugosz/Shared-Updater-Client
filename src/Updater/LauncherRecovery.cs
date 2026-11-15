@@ -158,9 +158,9 @@ internal static class LauncherRecovery
                 page.Buttons.Add(rollback);
             }
             if (previousPackages.Values.Any(LauncherArchiveRestore.CanRestore))
-                page.Text += "\n\nRevert opens the catalog at the previously installed version. You can restore its verified package there.";
+                page.Text += "\n\nRevert opens the catalog at the previously installed version.\nYou can restore its verified package there.";
             else if (previousPackages.Count != 0)
-                page.Text += "\n\nRevert opens the catalog so you can reinstall the previous version. Choose the same installation scope in Setup.";
+                page.Text += "\n\nRevert opens the catalog so you can reinstall the previous version.\nChoose the same installation scope in Setup.";
             else if (offerRollback && rollbacks.Count == 0 && installations.Any(installation => installation.Receipt is not null))
                 page.Text += pendingOnly
                     ? "\n\nQuick rollback is unavailable. Use More options to install an older package."
@@ -316,6 +316,7 @@ internal static class LauncherRecovery
     private static TaskDialogButton ShowPostSetupReview(TaskDialogPage page, TaskDialogButton close, bool automatic,
         Icon? recoveryIcon, bool canEvaluate, bool settingsError, TaskDialogButton? edit, LauncherSettingsFile[] editFiles)
     {
+        const int contentWidth = 470;
         // The topmost dialog is modal within the Updater process. Launcher can
         // still be used, and the dialog closes before browsing or opening Setup.
         Font messageFont = SystemFonts.MessageBoxFont ?? Control.DefaultFont;
@@ -324,7 +325,7 @@ internal static class LauncherRecovery
             Text = page.Caption,
             StartPosition = FormStartPosition.CenterScreen,
             FormBorderStyle = FormBorderStyle.FixedDialog,
-            AutoScaleMode = AutoScaleMode.Font,
+            AutoScaleMode = AutoScaleMode.Dpi,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = SystemColors.Window,
@@ -335,6 +336,7 @@ internal static class LauncherRecovery
             Icon = recoveryIcon,
             ShowIcon = recoveryIcon is not null
         };
+        form.SuspendLayout();
         form.TopMost = true;
         using var emphasis = new Font(messageFont, FontStyle.Bold);
         using var errorHeading = new Font(messageFont.FontFamily, messageFont.Size * 1.25f, FontStyle.Bold, messageFont.Unit);
@@ -344,7 +346,7 @@ internal static class LauncherRecovery
             ColumnCount = 1,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(18)
+            Padding = new Padding(14)
         };
         form.Controls.Add(layout);
         AddText(page.Heading, settingsError ? errorHeading : emphasis,
@@ -354,7 +356,14 @@ internal static class LauncherRecovery
             AddText("Feel free to keep this window open while you evaluate Długosz Launcher.", emphasis,
                 SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(0, 75, 145));
 
-        var actions = new FlowLayoutPanel { AutoSize = true, MaximumSize = new Size(520, 0), Anchor = AnchorStyles.Right };
+        var actions = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MaximumSize = new Size(contentWidth, 0),
+            Margin = Padding.Empty,
+            Anchor = AnchorStyles.Left
+        };
         layout.Controls.Add(actions);
         var selection = close;
         foreach (var choice in page.Buttons)
@@ -363,6 +372,8 @@ internal static class LauncherRecovery
             {
                 Text = choice.Text,
                 AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = new Padding(0, 0, choice == close ? 0 : 6, 4),
                 DialogResult = choice == edit ? DialogResult.None : choice == close ? DialogResult.Cancel : DialogResult.OK
             };
             if (choice == edit)
@@ -386,6 +397,10 @@ internal static class LauncherRecovery
                 form.ActiveControl = button;
             }
         }
+        // The controls above use 96-DPI dimensions. Set the baseline after
+        // adding them so the first layout scales the whole dialog together.
+        form.AutoScaleDimensions = new SizeF(96, 96);
+        form.ResumeLayout(performLayout: true);
         form.ShowDialog();
         return selection;
 
@@ -396,7 +411,7 @@ internal static class LauncherRecovery
             ForeColor = color,
             AutoSize = true,
             UseMnemonic = false,
-            MaximumSize = new Size(520, 0),
+            MaximumSize = new Size(contentWidth, 0),
             Margin = new Padding(0, 0, 0, 12)
         });
     }
@@ -421,7 +436,31 @@ internal static class LauncherRecovery
 
     private sealed class PostSetupReviewForm(bool automatic) : Form
     {
+        private bool inMoveLoop;
+
+        public override bool AutoSize
+        {
+            get => !inMoveLoop && base.AutoSize;
+            set => base.AutoSize = value;
+        }
+
         protected override bool ShowWithoutActivation => automatic;
+
+        protected override void OnResizeBegin(EventArgs e)
+        {
+            // Keep Windows' DPI-adjusted bounds during the drag. WinForms
+            // auto-sizing can overwrite them and send the form back across
+            // the boundary between monitors.
+            inMoveLoop = true;
+            base.OnResizeBegin(e);
+        }
+
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            inMoveLoop = false;
+            PerformLayout();
+            base.OnResizeEnd(e);
+        }
 
         protected override CreateParams CreateParams
         {

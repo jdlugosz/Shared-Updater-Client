@@ -28,8 +28,9 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Elevated Launcher quick rollback requires protected maintenance paths", () => RunSync(LauncherRollbackEvidenceTests.VerifyMachineTrust)),
     ("Automatic Launcher upgrades go straight to Setup when supported", () => RunSync(ChooseUpdatePresentation)),
     ("Beta also follows newer releases without changing catalog labels", () => RunSync(ChooseBetaUpgrade)),
-    ("Updater builds use the running version and their own development track", () => RunSync(ChooseUpdaterUpgrade)),
+    ("Updater builds use the running version and prefer Development before Release", () => RunSync(ChooseUpdaterUpgrade)),
     ("All-users Updater Setup stays interactive before elevation", () => RunSync(CheckUpdaterSetupCommand)),
+    ("Updater Setup recognizes either configured signer pin", () => RunSync(UpdaterSetupSignatureTests.CheckPublisherPins)),
     ("The browser toggles Updater Client entries and keeps application downloads", () => RunSync(FilterUpdaterArtifacts)),
     ("Installed rows honor the package, platform, and known build", () => RunSync(MatchInstalled)),
     ("Durable tracks are remembered and ephemeral tracks are only shown while offered", () => RunSync(CollectTracks)),
@@ -54,6 +55,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Verified download preserves Windows Internet origin", VerifyDownloadAsync),
     ("Verified download history matches the exact artifact bytes across sessions", () => RunSync(CheckDownloadHistory)),
     ("Install authenticates and extracts a Launcher ZIP", VerifyInstallerArchiveAsync),
+    ("Launcher archives accept either pinned signer regardless of track", VerifyArchiveSignersAsync),
     ("An opted-in product uses its own scoped installer and archive layout", VerifyScopedProductArchiveAsync),
     ("Product Setup passes scope and exit status without allocating a console", VerifyInstallerConsoleAsync),
     ("Installer extraction rejects unsafe entries", RejectUnsafeInstallerArchiveAsync),
@@ -291,6 +293,15 @@ static void ChooseUpdaterUpgrade()
     Require(UpdatePolicy.FindAutomaticUpdaterUpgrade(scopedFeed, "1.0.8.0", "windows-x64") == scoped &&
         UpdatePolicy.FindUpdaterUpgrade(scopedFeed, "1.0.8.0", "windows-x64") == scoped,
         "A compatible scoped Setup qualifies for automatic handoff and manual highlighting.");
+    var release = scoped with { Build = "updater-release", Tracks = ["release"], Version = "1.0.10" };
+    var bothTracks = scopedFeed with { Artifacts = [release, scoped] };
+    Require(UpdatePolicy.FindAutomaticUpdaterUpgrade(bothTracks, "1.0.8.0", "windows-x64") == scoped &&
+        UpdatePolicy.FindUpdaterUpgrade(bothTracks, "1.0.8.0", "windows-x64") == scoped,
+        "An eligible Development Setup retains its precedence when Release is offered too.");
+    Require(UpdatePolicy.FindAutomaticUpdaterUpgrade(bothTracks, "1.0.9.0", "windows-x64") == release &&
+        UpdatePolicy.FindUpdaterUpgrade(bothTracks, "1.0.9.0", "windows-x64") == release &&
+        UpdatePolicy.CanInstallUpdater(release, "1.0.8.0", "windows-x64"),
+        "A newer Release Setup can be installed, and is selected when Development has no eligible upgrade.");
     foreach (var unsupported in new[] {
         scoped with { Version = "1.0.8" },
         scoped with { Version = "1.0.9-preview" },
@@ -1113,8 +1124,12 @@ static async Task RejectInvalidDownloadsAsync()
 
 static async Task VerifyInstallerArchiveAsync()
 {
-    const string setupScript = "Launcher-R1.1.0.20-windows-x64/Install.ps1";
-    var payload = InstallerZip("Install.cmd", "Portable.txt", setupScript);
+    const string prefix = "Launcher-R1.1.0.20-windows-x64/";
+    const string setupScript = prefix + "Install.ps1";
+    const string nativeSetup = prefix + "Launcher Setup.exe";
+    const string nestedCopy = prefix + "extras/Launcher Setup.exe";
+    const string launcher = prefix + "Launcher-R1.1.0.20.exe";
+    var payload = InstallerZip("Install.cmd", "Portable.txt", setupScript, nativeSetup, nestedCopy, launcher);
     var artifact = LauncherZipArtifact(payload);
     Require(ProductInstaller.Supports("launcher", artifact) == (UpdatePolicy.NativePlatform == "windows-x64"),
         "Only a native Launcher installer is offered for installation.");
@@ -1130,34 +1145,88 @@ static async Task VerifyInstallerArchiveAsync()
         return Response(new ByteArrayContent(signature));
     }));
     using var input = new MemoryStream(payload);
-    await LauncherArchiveSignature.VerifyAsync(transport, artifact, input, key, CancellationToken.None);
+    await LauncherArchiveSignature.VerifyAsync(transport, artifact, input, [key], CancellationToken.None);
     Require(input.Position == 0, "Successful signature verification rewinds the pinned ZIP.");
 
     var folder = Directory.CreateTempSubdirectory("updater-installer-test-");
     try
     {
         await ProductInstaller.ExtractAsync(input, artifact, folder.FullName, CancellationToken.None);
-        Require(File.Exists(Path.Combine(folder.FullName, setupScript)), "Setup's versioned sibling tree was extracted.");
-        Throws<FileNotFoundException>(() => File.ReadAllText(Path.Combine(folder.FullName, "Install.cmd:Zone.Identifier")));
-        Require(File.ReadAllText(Path.Combine(folder.FullName, setupScript + ":Zone.Identifier")).Contains("ZoneId=3", StringComparison.Ordinal),
-            "Other extracted files retain Internet-origin metadata.");
+        foreach (string entryPoint in new[] { "Install.cmd", nativeSetup })
+        {
+            string path = Path.Combine(folder.FullName, entryPoint);
+            Require(File.Exists(path), "The authenticated entry point was extracted.");
+            Throws<FileNotFoundException>(() => File.ReadAllText(path + ":Zone.Identifier"));
+        }
+        foreach (string markedEntry in new[] { "Portable.txt", setupScript, nestedCopy, launcher })
+        {
+            string marker = File.ReadAllText(Path.Combine(folder.FullName, markedEntry + ":Zone.Identifier"));
+            Require(marker.Contains("ZoneId=3", StringComparison.Ordinal),
+                "Other extracted files retain Internet-origin metadata.");
+        }
     }
     finally
     {
         folder.Delete(recursive: true);
     }
 
-    var substitute = InstallerZip("Install.cmd", "Portable.txt", setupScript, "Launcher-R1.1.0.20-windows-x64/other.txt");
+    var substitute = InstallerZip("Install.cmd", "Portable.txt", setupScript, prefix + "other.txt");
     using var substitutedArchive = new MemoryStream(substitute);
     await ThrowsAsync<UpdateException>(() => LauncherArchiveSignature.VerifyAsync(transport, LauncherZipArtifact(substitute),
-        substitutedArchive, key, CancellationToken.None));
+        substitutedArchive, [key], CancellationToken.None));
+}
+
+static async Task VerifyArchiveSignersAsync()
+{
+    byte[] payload = InstallerZip("Install.cmd", "Portable.txt", "Launcher-R1.1.0.20-windows-x64/Install.ps1");
+    var artifact = LauncherZipArtifact(payload);
+    using var prerelease = RSA.Create(2048);
+    using var release = RSA.Create(3072);
+    using var unknown = RSA.Create(3072);
+    RSA[] publishers = [prerelease, release];
+    byte[] prereleaseSignature = Sign(prerelease);
+    byte[] releaseSignature = Sign(release);
+
+    await VerifyAsync(prereleaseSignature, "release", hasContentLength: true, accepted: true);
+    await VerifyAsync(releaseSignature, "development", hasContentLength: false, accepted: true);
+    await VerifyAsync(Sign(unknown), "release", hasContentLength: true, accepted: false);
+    await VerifyAsync(prereleaseSignature[..^1], "development", hasContentLength: true, accepted: false);
+    await VerifyAsync([.. prereleaseSignature, 0], "development", hasContentLength: false, accepted: false);
+    await VerifyAsync([.. releaseSignature, 0], "release", hasContentLength: false, accepted: false);
+
+    byte[] Sign(RSA key) => key.SignHash(artifact.Sha256, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+    async Task VerifyAsync(byte[] signature, string track, bool hasContentLength, bool accepted)
+    {
+        int requests = 0;
+        using var transport = new UpdateTransport(new FakeHttpHandler((_, _) =>
+        {
+            requests++;
+            return Response(hasContentLength
+                ? new ByteArrayContent(signature)
+                : new StreamContent(new NonSeekableMemoryStream(signature)));
+        }));
+        using var zip = new MemoryStream(payload);
+        Task<byte[]> verification = LauncherArchiveSignature.VerifyAsync(transport, artifact with { Tracks = [track] },
+            zip, publishers, CancellationToken.None);
+        if (accepted)
+        {
+            Require((await verification).SequenceEqual(signature) && zip.Position == 0,
+                "Successful verification returns the untouched signature and rewinds the archive.");
+        }
+        else
+            await ThrowsAsync<UpdateException>(() => verification);
+        Require(requests == 1, "Verification fetches the detached signature exactly once.");
+    }
 }
 
 static async Task VerifyScopedProductArchiveAsync()
 {
     const string suite = "theater-clock";
-    const string script = "theater-clock-R0.1.2-windows-x64/Install.ps1";
-    var payload = InstallerZip("Install.cmd", "Portable.txt", script);
+    const string prefix = "theater-clock-R0.1.2-windows-x64/";
+    const string script = prefix + "Install.ps1";
+    const string unrelatedSetup = prefix + "Launcher Setup.exe";
+    var payload = InstallerZip("Install.cmd", "Portable.txt", script, unrelatedSetup);
     var artifact = LauncherZipArtifact(payload) with
     {
         Package = suite, Version = "0.1.2", Build = "theater-clock-0-1-2",
@@ -1187,6 +1256,9 @@ static async Task VerifyScopedProductArchiveAsync()
         using var archive = new MemoryStream(payload);
         await ProductInstaller.ExtractAsync(archive, artifact, folder.FullName, CancellationToken.None);
         Require(File.Exists(Path.Combine(folder.FullName, script)), "The suite's exact package directory was extracted.");
+        string setupMarker = File.ReadAllText(Path.Combine(folder.FullName, unrelatedSetup + ":Zone.Identifier"));
+        Require(setupMarker.Contains("ZoneId=3", StringComparison.Ordinal),
+            "A scoped product's payload retains Internet-origin metadata.");
 
         using var prepared = new ProductInstaller.PreparedSetup(folder, folder, artifact.Version, null, requiresScope: true);
         await ThrowsAsync<UpdateException>(() => prepared.RunAsync(null));
@@ -1368,6 +1440,11 @@ static async Task<TException> ThrowsAsync<TException>(Func<Task> action) where T
     try { await action(); }
     catch (TException error) { return error; }
     throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
+}
+
+sealed class NonSeekableMemoryStream(byte[] buffer) : MemoryStream(buffer)
+{
+    public override bool CanSeek => false;
 }
 
 sealed class FakeHttpHandler(Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> respond) : HttpMessageHandler

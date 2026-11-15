@@ -55,11 +55,16 @@ internal static class UpdatePolicy
         typeof(UpdatePolicy).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
 
     internal static Artifact? FindUpdaterUpgrade(AtomFeed feed, string? runningVersion, string platform) =>
-        feed.Artifacts.FirstOrDefault(artifact => SupportsUpdaterSetup(artifact, runningVersion, platform) &&
+        FindPreferredUpdaterSetup(feed, artifact => SupportsUpdaterSetup(artifact, runningVersion, platform) &&
             (artifact.Requirements.Count == 0 || RequiresScopedUpdaterSetup(artifact)));
 
     internal static Artifact? FindAutomaticUpdaterUpgrade(AtomFeed feed, string? runningVersion, string platform) =>
-        feed.Artifacts.FirstOrDefault(artifact => CanInstallUpdater(artifact, runningVersion, platform));
+        FindPreferredUpdaterSetup(feed, artifact => CanInstallUpdater(artifact, runningVersion, platform));
+
+    private static Artifact? FindPreferredUpdaterSetup(AtomFeed feed, Func<Artifact, bool> eligible) =>
+        feed.Artifacts.Where(eligible)
+            .OrderByDescending(artifact => artifact.Tracks.Contains(DevelopmentTrack, StringComparer.Ordinal))
+            .FirstOrDefault();
 
     internal static bool CanInstallUpdater(Artifact artifact, string? runningVersion, string platform) =>
         RequiresScopedUpdaterSetup(artifact) && SupportsUpdaterSetup(artifact, runningVersion, platform);
@@ -73,7 +78,7 @@ internal static class UpdatePolicy
     private static bool SupportsUpdaterSetup(Artifact artifact, string? runningVersion, string platform) =>
         artifact.Package == UpdaterPackage && artifact.Kind == "installer" &&
         platform == "windows-x64" && artifact.Platform == platform &&
-        artifact.Tracks.Contains(DevelopmentTrack, StringComparer.Ordinal) &&
+        (artifact.Tracks.Contains(DevelopmentTrack, StringComparer.Ordinal) || artifact.Tracks.Contains(ReleaseTrack, StringComparer.Ordinal)) &&
         artifact.Size is > 0 and <= MaximumUpdaterSetupBytes &&
         artifact.MediaType is "application/octet-stream" or "application/vnd.microsoft.portable-executable" &&
         Protocol.IsHttpsUri(artifact.DownloadUri) &&

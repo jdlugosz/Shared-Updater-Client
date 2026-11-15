@@ -8,7 +8,15 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>Updater</AssemblyName>
     <RootNamespace>SharedUpdater</RootNamespace>
+    <Copyright>Copyright © 2026 John Długosz</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+  <Target Name="SetUpdaterInformationalVersion" BeforeTargets="GetAssemblyAttributes"
+          DependsOnTargets="GetAssemblyVersion;InitializeSourceControlInformation">
+    <PropertyGroup Condition="'$(SourceRevisionId)' != '' and '$(IncludeSourceRevisionInInformationalVersion)' != 'true'">
+      <InformationalVersion>$(InformationalVersion) (commit $(SourceRevisionId))</InformationalVersion>
+    </PropertyGroup>
+  </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="Updater.Tests" />
     <InternalsVisibleTo Include="Updater.ArchiveRevert.Qa" />
@@ -16,10 +24,19 @@
   <ItemGroup Condition="'$(LauncherArchiveSigningCertificate)' != ''">
     <EmbeddedResource Include="$(LauncherArchiveSigningCertificate)" LogicalName="SharedUpdater.LauncherArchiveSigner.cer" />
   </ItemGroup>
+  <ItemGroup Condition="'$(LauncherArchiveReleaseSigningCertificate)' != ''">
+    <EmbeddedResource Include="$(LauncherArchiveReleaseSigningCertificate)" LogicalName="SharedUpdater.LauncherArchiveReleaseSigner.cer" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(UpdaterSetupSigningCertificate)' != '' and '$(UpdaterSetupSigningCertificate)' == '$(LauncherArchiveSigningCertificate)'">
     <DefineConstants>$(DefineConstants);UPDATER_SETUP_USES_LAUNCHER_SIGNER</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(UpdaterSetupSigningCertificate)' != '' and '$(UpdaterSetupSigningCertificate)' != '$(LauncherArchiveSigningCertificate)'">
     <EmbeddedResource Include="$(UpdaterSetupSigningCertificate)" LogicalName="SharedUpdater.UpdaterSetupSigner.cer" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(UpdaterSetupReleaseSigningCertificate)' != '' and '$(UpdaterSetupReleaseSigningCertificate)' == '$(LauncherArchiveReleaseSigningCertificate)'">
+    <DefineConstants>$(DefineConstants);UPDATER_SETUP_RELEASE_USES_LAUNCHER_RELEASE_SIGNER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UpdaterSetupReleaseSigningCertificate)' != '' and '$(UpdaterSetupReleaseSigningCertificate)' != '$(LauncherArchiveReleaseSigningCertificate)'">
+    <EmbeddedResource Include="$(UpdaterSetupReleaseSigningCertificate)" LogicalName="SharedUpdater.UpdaterSetupReleaseSigner.cer" />
   </ItemGroup>
 </Project>
