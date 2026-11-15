@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <msi.h>
 #include <msiquery.h>
+#include <shlobj_core.h>
 #include <unknwn.h>
 
 #include <BootstrapperApplicationTypes.h>
@@ -23,6 +24,9 @@ struct ScopeDetection {
     BOOTSTRAPPER_SCOPE requestedScope;
     UINT attentionMessage;
     HWND setupWindow;
+    HICON sourceBodyIcon;
+    HICON sourceLargeIcon;
+    HICON sourceSmallIcon;
 };
 
 ScopeDetection detection;
@@ -55,6 +59,73 @@ ScopeOverride ReadScopeOverride(IBootstrapperEngine& engine)
         return {false, BOOTSTRAPPER_SCOPE_PER_USER};
     }
     return {};
+}
+
+bool CanReadSourceExecutable()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return false;
+    }
+    TOKEN_ELEVATION elevation{};
+    DWORD length = 0;
+    const bool allowed = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &length)
+        && !elevation.TokenIsElevated;
+    CloseHandle(token);
+    return allowed;
+}
+
+bool SetSourceName(IBootstrapperEngine& engine)
+{
+    wchar_t name[81];
+    const DWORD length = GetEnvironmentVariableW(L"DLUGOSZ_UPDATER_SOURCE_NAME", name, ARRAYSIZE(name));
+    if (!length || length >= ARRAYSIZE(name) || name[0] == L' ' || name[length - 1] == L' ') {
+        return false;
+    }
+    for (DWORD index = 0; index < length; ++index) {
+        const wchar_t ch = name[index];
+        if (ch < L' ' || (ch >= 0x7f && ch <= 0x9f) || ch == L'[' || ch == L']' ||
+            (ch >= 0x2028 && ch <= 0x202e) || (ch >= 0x2066 && ch <= 0x2069)) {
+            return false;
+        }
+    }
+    return SUCCEEDED(engine.SetVariableString(L"SetupOriginName", name, FALSE));
+}
+
+void ExtractSourceIcons(ScopeDetection& state)
+{
+    wchar_t executable[MAX_PATH];
+    const DWORD length = GetEnvironmentVariableW(L"DLUGOSZ_UPDATER_SOURCE_EXE", executable, ARRAYSIZE(executable));
+    if (length <= 7 || length >= ARRAYSIZE(executable) || executable[1] != L':' || executable[2] != L'\\' ||
+        CompareStringOrdinal(executable + length - 4, 4, L".exe", 4, TRUE) != CSTR_EQUAL) {
+        return;
+    }
+    const wchar_t drive[] = {executable[0], L':', L'\\', L'\0'};
+    if (GetDriveTypeW(drive) != DRIVE_FIXED) {
+        return;
+    }
+    const HANDLE file = CreateFileW(executable, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    wchar_t finalPath[MAX_PATH + 4];
+    const DWORD finalLength = GetFinalPathNameByHandleW(file, finalPath, ARRAYSIZE(finalPath), FILE_NAME_NORMALIZED);
+    if (GetFileInformationByHandleEx(file, FileAttributeTagInfo, &attributes, sizeof(attributes)) &&
+        !(attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        finalLength == length + 4 && finalLength < ARRAYSIZE(finalPath) &&
+        std::wcsncmp(finalPath, L"\\\\?\\", 4) == 0 && CompareStringOrdinal(finalPath + 4, -1, executable, -1, TRUE) == CSTR_EQUAL) {
+        // Read the primary icon resource without executing anything from the source program.
+        const int headerSize = MulDiv(64, static_cast<int>(GetDpiForSystem()), 96);
+        SHDefExtractIconW(executable, 0, 0, &state.sourceBodyIcon, nullptr, MAKELONG(headerSize, 0));
+        if (state.sourceBodyIcon) {
+            state.engine->SetVariableNumeric(L"SetupHasOriginIcon", 1);
+            SHDefExtractIconW(executable, 0, 0, &state.sourceLargeIcon, &state.sourceSmallIcon,
+                MAKELONG(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CXSMICON)));
+        }
+    }
+    CloseHandle(file);
 }
 
 bool IsInstalledMsi(const wchar_t* productCode, MSIINSTALLCONTEXT context)
@@ -188,9 +259,22 @@ HRESULT SetupWindowMessage(ScopeDetection& state, const BA_FUNCTIONS_WNDPROC_ARG
 HRESULT WINAPI DetectScope(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID results, LPVOID context)
 {
     auto& state = *static_cast<ScopeDetection*>(context);
+    if (message == BA_FUNCTIONS_MESSAGE_ONTHEMECONTROLLOADED && state.sourceBodyIcon) {
+        const auto& control = *static_cast<const BA_FUNCTIONS_ONTHEMECONTROLLOADED_ARGS*>(args);
+        if (control.wzName && wcscmp(control.wzName, L"UpdaterOriginIcon") == 0) {
+            SendMessageW(control.hWnd, STM_SETICON, reinterpret_cast<WPARAM>(state.sourceBodyIcon), 0);
+        }
+        return S_OK;
+    }
     if (message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED) {
+        state.setupWindow = static_cast<const BA_FUNCTIONS_ONTHEMELOADED_ARGS*>(args)->hWnd;
+        if (state.sourceLargeIcon) {
+            SendMessageW(state.setupWindow, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(state.sourceLargeIcon));
+        }
+        if (state.sourceSmallIcon) {
+            SendMessageW(state.setupWindow, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(state.sourceSmallIcon));
+        }
         if (state.attentionMessage) {
-            state.setupWindow = static_cast<const BA_FUNCTIONS_ONTHEMELOADED_ARGS*>(args)->hWnd;
             if (IsWindowVisible(state.setupWindow)) {
                 PostMessageW(state.setupWindow, state.attentionMessage, 0, 0);
             }
@@ -242,12 +326,25 @@ extern "C" __declspec(dllexport) HRESULT WINAPI BAFunctionsCreate(
     const BA_FUNCTIONS_CREATE_ARGS* args, BA_FUNCTIONS_CREATE_RESULTS* results)
 {
     const auto* command = args->pCommand;
-    const bool showAttention = command && command->display == BOOTSTRAPPER_DISPLAY_FULL &&
-        command->action == BOOTSTRAPPER_ACTION_INSTALL &&
+    const bool install = command && command->action == BOOTSTRAPPER_ACTION_INSTALL;
+    const bool showAttention = install && command->display == BOOTSTRAPPER_DISPLAY_FULL &&
         ReadScopeOverride(*args->pEngine).scope != BOOTSTRAPPER_SCOPE_DEFAULT;
     const UINT attentionMessage = showAttention ? RegisterWindowMessageW(L"Dlugosz.Updater.SetupAttention.v1") : 0;
-    detection = {args->pEngine, false, BOOTSTRAPPER_SCOPE_DEFAULT, attentionMessage, nullptr};
+    detection = {args->pEngine, false, BOOTSTRAPPER_SCOPE_DEFAULT, attentionMessage, nullptr, nullptr, nullptr, nullptr};
+    const bool visibleInstall = install &&
+        (command->display == BOOTSTRAPPER_DISPLAY_FULL || command->display == BOOTSTRAPPER_DISPLAY_PASSIVE);
+    if (visibleInstall && CanReadSourceExecutable() && SetSourceName(*args->pEngine)) {
+        ExtractSourceIcons(detection);
+    }
     results->pfnBAFunctionsProc = DetectScope;
     results->pvBAFunctionsProcContext = &detection;
     return S_OK;
+}
+
+extern "C" __declspec(dllexport) void WINAPI BAFunctionsDestroy(
+    const BA_FUNCTIONS_DESTROY_ARGS*, BA_FUNCTIONS_DESTROY_RESULTS*)
+{
+    if (detection.sourceBodyIcon) { DestroyIcon(detection.sourceBodyIcon); }
+    if (detection.sourceLargeIcon) { DestroyIcon(detection.sourceLargeIcon); }
+    if (detection.sourceSmallIcon) { DestroyIcon(detection.sourceSmallIcon); }
 }

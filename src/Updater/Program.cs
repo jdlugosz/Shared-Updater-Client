@@ -270,7 +270,7 @@ internal static class Program
         else
         {
             if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion,
-                    UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, suite, scope))
+                    UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, feed, scope))
                 return new(0, UpdaterHandoffAccepted: true);
             WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         }

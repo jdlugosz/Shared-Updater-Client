@@ -103,6 +103,24 @@ static void CheckUpdaterSetupCommand()
     var manualUser = UpdaterSelfInstall.SetupCommand(setup, InstallScope.User, manual: true);
     Require(manualUser.ArgumentList.SequenceEqual(["/norestart", "UpdaterUpgradeScope=PerUser"]),
         "Manual per-user Setup must retain interactive mode and user scope.");
+
+    const string nameVariable = "DLUGOSZ_UPDATER_SOURCE_NAME";
+    const string executableVariable = "DLUGOSZ_UPDATER_SOURCE_EXE";
+    const string launcherExecutable = @"C:\Program Files\Długosz\Launcher\Launcher.exe";
+    var origin = new UpdaterSelfInstall.SetupOrigin(UpdaterSelfInstall.SetupOriginName("launcher", "Feed title"), launcherExecutable);
+    var branded = UpdaterSelfInstall.SetupCommand(setup, InstallScope.Machine, manual: true, origin);
+    Require(branded.ArgumentList.SequenceEqual(["/norestart", "UpdaterUpgradeScope=PerMachine"]) &&
+        branded.Environment[nameVariable] == "Długosz Launcher" && branded.Environment[executableVariable] == launcherExecutable,
+        "Origin branding is passed separately and cannot alter Setup's arguments.");
+    Require(manualUser.Environment[nameVariable] is null && manualUser.Environment[executableVariable] is null,
+        "The child process cannot inherit stale branding with no origin.");
+    Require(UpdaterSelfInstall.SetupOriginName("theater-clock", " Theater Clock ") == "Theater Clock" &&
+        UpdaterSelfInstall.SetupOriginName("theater-clock", "theater-clock") is null &&
+        UpdaterSelfInstall.SetupOriginName("theater-clock", "[WixBundleName]") is null &&
+        UpdaterSelfInstall.SetupOriginName("theater-clock", "Theater\u202e Clock") is null &&
+        UpdaterSelfInstall.SetupOriginName("theater-clock", "Theater\nClock") is null &&
+        UpdaterSelfInstall.SetupOriginName("theater-clock", new string('A', 81)) is null,
+        "Generic source names require a short plain-text title.");
 }
 
 static string FeedFixture() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "launcher.atom"));

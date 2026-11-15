@@ -6,6 +6,8 @@
           Version="$(var.Version)"
           UpgradeCode="$(var.UpgradeCode)">
     <Variable Name="UpdaterUpgradeScope" Type="string" Value="Default" bal:Overridable="yes" />
+    <Variable Name="SetupOriginName" Type="string" Value="" />
+    <Variable Name="SetupHasOriginIcon" Type="numeric" Value="0" />
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
                                               ThemeFile="$(sys.SOURCEFILEDIR)SetupTheme.xml"

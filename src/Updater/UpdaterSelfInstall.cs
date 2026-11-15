@@ -20,6 +20,8 @@ internal static class UpdaterSelfInstall
     private const string CleanupVariable = "DLUGOSZ_UPDATER_COMPLETED_STAGE";
     private const string ResultVariable = "DLUGOSZ_UPDATER_SETUP_RESULT";
     private const string ResultDetailVariable = "DLUGOSZ_UPDATER_SETUP_DETAIL";
+    private const string SourceNameVariable = "DLUGOSZ_UPDATER_SOURCE_NAME";
+    private const string SourceExecutableVariable = "DLUGOSZ_UPDATER_SOURCE_EXE";
     private const string SetupProductName = "Shared Updater Client Setup";
     private const string SetupName = "UpdaterSetup.exe";
     private const string LeaseName = "worker.lock";
@@ -29,14 +31,15 @@ internal static class UpdaterSelfInstall
     private static readonly string[] StagingFiles = [SetupName, .. WorkerFiles, LeaseName];
 
     private enum SetupResult { Updated, Canceled, Failed }
+    internal sealed record SetupOrigin(string? Name, string? Executable);
 
     internal static bool CanStart(Artifact artifact) => EligibleTargetVersion(artifact) is not null;
 
-    internal static bool TryStart(Artifact artifact, UpdateTransport transport, string suite, InstallScope? applicationScope)
+    internal static bool TryStart(Artifact artifact, UpdateTransport transport, AtomFeed feed, InstallScope? applicationScope)
     {
         try
         {
-            PrepareAndStartAsync(artifact, transport, suite, applicationScope, manual: false, anchor: null,
+            PrepareAndStartAsync(artifact, transport, feed, applicationScope, manual: false, anchor: null,
                 CancellationToken.None, progress: null).GetAwaiter().GetResult();
             return true;
         }
@@ -46,9 +49,9 @@ internal static class UpdaterSelfInstall
         }
     }
 
-    internal static Task StartManualAsync(Artifact artifact, UpdateTransport transport, string suite, InstallScope? applicationScope,
+    internal static Task StartManualAsync(Artifact artifact, UpdateTransport transport, AtomFeed feed, InstallScope? applicationScope,
         BrowserAnchor? anchor, CancellationToken cancellationToken, IProgress<string>? progress = null) =>
-        Task.Run(() => PrepareAndStartAsync(artifact, transport, suite, applicationScope, manual: true, anchor,
+        Task.Run(() => PrepareAndStartAsync(artifact, transport, feed, applicationScope, manual: true, anchor,
             cancellationToken, progress), cancellationToken);
 
     private static Version? EligibleTargetVersion(Artifact artifact) =>
@@ -56,7 +59,7 @@ internal static class UpdaterSelfInstall
         UpdatePolicy.CanInstallUpdater(artifact, UpdatePolicy.RunningUpdaterVersion, UpdatePolicy.NativePlatform) &&
         UpdatePolicy.TryReadNumericVersion(artifact.Version, out var version) && version >= MinimumScopedSetup ? version : null;
 
-    private static async Task PrepareAndStartAsync(Artifact artifact, UpdateTransport transport, string suite,
+    private static async Task PrepareAndStartAsync(Artifact artifact, UpdateTransport transport, AtomFeed feed,
         InstallScope? applicationScope, bool manual, BrowserAnchor? anchor, CancellationToken cancellationToken,
         IProgress<string>? progress)
     {
@@ -119,8 +122,9 @@ internal static class UpdaterSelfInstall
             var worker = ProcessCommand(dotnet, "exec", Path.Combine(stage, WorkerFiles[0]), WorkerArgument,
                 parent.Id.ToString(CultureInfo.InvariantCulture), parent.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
                 ScopeArgument(installed.Scope), runningVersion.ToString(), targetVersion.ToString(), Convert.ToHexString(artifact.Sha256),
-                artifact.Size.ToString(CultureInfo.InvariantCulture), suite, applicationScope is { } appScope ? ScopeArgument(appScope) : "-",
+                artifact.Size.ToString(CultureInfo.InvariantCulture), feed.Suite, applicationScope is { } appScope ? ScopeArgument(appScope) : "-",
                 installed.Path);
+            worker.Environment[SourceNameVariable] = SetupOriginName(feed.Suite, feed.Title);
             if (manual)
             {
                 worker.ArgumentList.Add(ResumeManualArgument);
@@ -219,7 +223,8 @@ internal static class UpdaterSelfInstall
                 try
                 {
                     using var lease = File.Open(Path.Combine(stage, LeaseName), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                    result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual, anchor, out detail);
+                    var origin = ReadSetupOrigin(args[8], ParseScope(args[9]));
+                    result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual, anchor, origin, out detail);
                 }
                 catch (Win32Exception error) when (IsSetupCanceled(error.NativeErrorCode)) { result = SetupResult.Canceled; }
                 catch (Win32Exception error)
@@ -315,7 +320,7 @@ internal static class UpdaterSelfInstall
     }
 
     private static SetupResult Install(string stage, Installation installed, Version previous, Version target, long size, byte[] digest,
-        bool manual, BrowserAnchor? anchor, out string? detail)
+        bool manual, BrowserAnchor? anchor, SetupOrigin origin, out string? detail)
     {
         detail = null;
         var active = ReadInstallation(installed.Scope);
@@ -341,7 +346,7 @@ internal static class UpdaterSelfInstall
 
         // Only this private, still-locked copy has passed both the digest and signer checks.
         File.Delete(setup + ":Zone.Identifier");
-        using var process = Process.Start(SetupCommand(setup, installed.Scope, manual));
+        using var process = Process.Start(SetupCommand(setup, installed.Scope, manual, origin));
         if (process is null)
         {
             detail = "Windows did not start Updater Setup.";
@@ -366,13 +371,44 @@ internal static class UpdaterSelfInstall
         return SetupResult.Failed;
     }
 
-    internal static ProcessStartInfo SetupCommand(string setup, InstallScope scope, bool manual)
+    internal static string? SetupOriginName(string suite, string? title)
+    {
+        if (suite == "launcher")
+            return "Długosz Launcher";
+        return title?.Trim() is { Length: > 0 and <= 80 } name && name != suite &&
+            !name.Any(character => character is '[' or ']' || char.GetUnicodeCategory(character) is
+                UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+            ? name : null;
+    }
+
+    private static SetupOrigin ReadSetupOrigin(string suite, InstallScope? scope)
+    {
+        string? name = SetupOriginName(suite, Environment.GetEnvironmentVariable(SourceNameVariable));
+        string? executable = null;
+        if (suite == "launcher")
+        {
+            try
+            {
+                var target = LauncherUpdateReceiptReader.ReadRegisteredTarget(scope ?? InstallScope.User);
+                if (target is null && scope is null)
+                    target = LauncherUpdateReceiptReader.ReadRegisteredTarget(InstallScope.Machine);
+                if (target is not null)
+                    executable = LauncherUpdateReceiptReader.FindArtworkExecutable(target);
+            }
+            catch (Exception error) when (IsHandoffError(error)) { }
+        }
+        return new(name, executable);
+    }
+
+    internal static ProcessStartInfo SetupCommand(string setup, InstallScope scope, bool manual, SetupOrigin? origin = null)
     {
         string upgradeScope = scope == InstallScope.Machine ? "PerMachine" : "PerUser";
         var command = ProcessCommand(setup, "/norestart", $"UpdaterUpgradeScope={upgradeScope}");
         // Let the user confirm an all-users upgrade in Setup before Burn requests elevation.
         if (!manual && scope == InstallScope.User)
             command.ArgumentList.Insert(0, "/passive");
+        command.Environment[SourceNameVariable] = origin?.Name;
+        command.Environment[SourceExecutableVariable] = origin?.Executable;
         return command;
     }
 

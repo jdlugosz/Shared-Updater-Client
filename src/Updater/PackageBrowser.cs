@@ -751,7 +751,7 @@ internal sealed class PackageBrowser : Form
                     if (transfer == cancellation && !IsDisposed)
                         status.Set(message);
                 });
-                await UpdaterSelfInstall.StartManualAsync(artifact, transport, feed.Suite, applicationScope, anchor,
+                await UpdaterSelfInstall.StartManualAsync(artifact, transport, feed, applicationScope, anchor,
                     cancellation.Token, progress);
                 updaterHandoffAccepted = true;
                 closeAfterTransfer = true;
