@@ -1,0 +1,22 @@
+Shared Updater Client
+Copyright (c) 2026 John Długosz. All rights reserved.
+
+Source inspection and companion use
+
+You may read the source code that the copyright holder makes public and
+download a copy for inspection. This permission is limited to inspection.
+
+You may copy and distribute an unmodified binary release provided by the
+copyright holder as a companion component of another application, solely
+to support that application's updates, related downloads, and recovery.
+You may install, configure, run, and update that binary for the same purpose.
+
+You may supply the Client in the application's package or offer the official
+Shared Updater Client Setup as a separate download specifically for use with
+that application. One installed copy may serve multiple applications that
+supply the Client under these terms. Keep the applicable copyright and
+license notices with any copy you distribute.
+
+All other rights are reserved. Separately licensed third-party material
+remains subject to its own terms. These terms leave intact any rights you
+have under applicable law.

@@ -2,7 +2,9 @@
 
 Shared Updater Client is an on-demand Windows helper for Launcher and other Długosz Application Suites. It checks the Shared Updater Server, shows available packages, and saves downloads after verifying their published length and SHA-256 digest.
 
-To add the updater to a product, follow the [application integration guide](INTEGRATION.md) for discovery, the invocation protocol, scoped Setup, signing, and Launcher recovery. See the [client reference](DESIGN.md) for selection, Windows settings, and self-update, and the [installer guide](installer/README.md) for installing and publishing the shared helper. Server deployment and catalog publication are documented in the sibling [Shared-Updater-Server repository](../Shared-Updater-Server/README.md).
+See the [license](LICENSE.txt) for source inspection and companion use.
+
+To add the updater to a product, follow the [application integration guide](INTEGRATION.md) for discovery, the invocation protocol, scoped Setup, signing, and Launcher recovery. See the [client reference](DESIGN.md) for selection, Windows settings, and self-update, and the [installer guide](installer/README.md) for installing and publishing the shared helper. Server deployment and catalog publication are documented in the [Shared-Updater-Server repository](https://github.com/jdlugosz/Shared-Updater-Server).
 
 ## Build and run
 

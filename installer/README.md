@@ -73,7 +73,7 @@ $sign = {
 .\Build.ps1 -Wix $wix -AcceptWixEula -SignArtifact $sign
 ```
 
-The signed build verifies trust and timestamp on all three signatures. It puts the final packages in `installer\bin\<version>\signed` and prints `LAUNCHER_UPDATER_SIGNER_SHA256` for the final Setup certificate. Publish that exact Setup at the versioned URL linked by [the download page](site/index.html). Use the published URL and the printed fingerprint to enable Launcher's PowerShell bootstrap. Keep the versioned executable available for Launcher builds that pin that specific signer certificate.
+The signed build verifies trust and timestamp on all three signatures. It puts the final packages in `installer\bin\<version>\signed` and prints `LAUNCHER_UPDATER_SIGNER_SHA256` for the final Setup certificate. Publish that exact Setup at its versioned URL and link it from the [Shared Updater Client download page](https://updates.dlugosz.enterprises/downloads/shared-updater/). Use the published URL and the printed fingerprint to enable Launcher's PowerShell bootstrap. Keep the versioned executable available for Launcher builds that pin that specific signer certificate.
 
 For prerelease testing, use the separate self-signed development certificate with `-SignArtifact`. Keep the development Setup in a `*-prerelease` download directory and its URL and certificate pin in a development-only Launcher build. Testers verify the public certificate's fingerprint with the release operator and explicitly trust it in their own Windows test account. Keep the formal release credential with the release operator and provide its signing command only for the formal release.
 
