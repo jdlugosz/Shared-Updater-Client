@@ -41,9 +41,9 @@ This license governs use of the accompanying software. If you use the software, 
 
     <Window Width="485" Height="300" HexStyle="100a0000" FontId="0" Caption="Shared Updater Client Setup">
         <Label Name="UpdaterOriginIcon" X="11" Y="11" Width="64" Height="64" HexStyle="203" FontId="0" Visible="yes" VisibleCondition="SetupHasOriginIcon" />
-        <Label X="85" Y="13" Width="-11" Height="29" FontId="1" Visible="yes" VisibleCondition="SetupHasOriginIcon" DisablePrefix="yes">Shared Updater Client</Label>
+        <Label X="85" Y="13" Width="-11" Height="34" FontId="1" Visible="yes" VisibleCondition="SetupHasOriginIcon" DisablePrefix="yes">Shared Updater Client</Label>
         <Label X="85" Y="47" Width="-11" Height="24" FontId="3" Visible="yes" VisibleCondition="SetupHasOriginIcon" DisablePrefix="yes">Checks for updates to Długosz apps</Label>
-        <Label X="11" Y="13" Width="-11" Height="29" FontId="1" Visible="yes" VisibleCondition="NOT SetupHasOriginIcon" DisablePrefix="yes">Shared Updater Client</Label>
+        <Label X="11" Y="13" Width="-11" Height="34" FontId="1" Visible="yes" VisibleCondition="NOT SetupHasOriginIcon" DisablePrefix="yes">Shared Updater Client</Label>
         <Label X="11" Y="47" Width="-11" Height="24" FontId="3" Visible="yes" VisibleCondition="NOT SetupHasOriginIcon" DisablePrefix="yes">Checks for updates to Długosz apps</Label>
 
         <Page Name="Help">
