@@ -235,15 +235,17 @@ repository's [catalog guide](../Shared-Updater-Server/docs/catalog.md) and
 
 The `launcher` installer with no `requires` uses the existing Launcher layout
 with inner directory `Launcher-R<version>-windows-x64`. Its signed ZIP contains
-the versioned `Launcher-R<version>.exe`. Use the exact Launcher build version
-from the executable's file version for the catalog and archive. The shorter
-product version identifies the product series. The Updater starts root `Install.cmd`
+the versioned `Launcher-R<version>.exe`. Use the exact version text from those
+names for the catalog. For packages with archive recovery, it also appears in
+`Launcher.archive.json`. For example, a final `1.2.0.0` File version can have
+`1.2` in its package names and catalog. The Updater starts root `Install.cmd`
 without a scope argument. In current Launcher packages that entry point waits
 for the native `Launcher Setup.exe`. Launcher Setup chooses and confirms the
 target.
 Automatic Setup requires a conventional registered installation and the absence
-of a competing scope directory. With both scopes present the user can choose
-the scope in manual Setup.
+of a competing scope directory. If both existing installations are present,
+manual Launcher Setup upgrades the personal copy and leaves the all-users
+copy alone. The scope choice is available for a fresh installation.
 
 For the recovery handoff, the Updater writes `.launcher-updater-transaction`
 and `.launcher-updater-watch-startup` next to the staged `Install.cmd`. Each
