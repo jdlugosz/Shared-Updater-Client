@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security;
@@ -9,16 +10,41 @@ internal static class LauncherSettingsEditor
 {
     private const string NotepadPlusPlusKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\notepad++.exe";
 
-    internal static ProcessStartInfo CreateStartInfo(LauncherSettingsFile file, Func<RegistryView, string?>? readRegistration = null)
+    internal static void Open(LauncherSettingsFile file, Action<ProcessStartInfo>? start = null,
+        Func<RegistryHive, RegistryView, string?>? readRegistration = null, bool? usePerUserRegistration = null)
     {
-        readRegistration ??= ReadNotepadPlusPlusRegistration;
-        string? executable = ExistingExecutable(readRegistration(RegistryView.Registry64)) ??
-            ExistingExecutable(readRegistration(RegistryView.Registry32));
-        var start = new ProcessStartInfo(executable ?? Path.Combine(Environment.SystemDirectory, "notepad.exe"))
+        start ??= info =>
         {
-            UseShellExecute = false
+            using var process = Process.Start(info) ?? throw new IOException("Windows could not start the editor.");
         };
-        if (executable is not null && file.Line is > 0)
+        readRegistration ??= ReadNotepadPlusPlusRegistration;
+        RegistryHive[] hives = (usePerUserRegistration ?? UpdaterSelfInstall.CanRunUserExecutable())
+            ? [RegistryHive.CurrentUser, RegistryHive.LocalMachine] : [RegistryHive.LocalMachine];
+        var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var hive in hives)
+        {
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                if (ExistingExecutable(readRegistration(hive, view)) is not { } executable || !attempted.Add(executable))
+                    continue;
+                try
+                {
+                    start(CreateStartInfo(executable, file, position: true));
+                    return;
+                }
+                catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException)
+                {
+                    // Try another registration, then the built-in text editor.
+                }
+            }
+        }
+        start(CreateStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"), file, position: false));
+    }
+
+    private static ProcessStartInfo CreateStartInfo(string executable, LauncherSettingsFile file, bool position)
+    {
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false };
+        if (position && file.Line is > 0)
         {
             start.ArgumentList.Add("-n" + file.Line.Value.ToString(CultureInfo.InvariantCulture));
             if (file.Column is > 0)
@@ -28,12 +54,12 @@ internal static class LauncherSettingsEditor
         return start;
     }
 
-    private static string? ReadNotepadPlusPlusRegistration(RegistryView view)
+    private static string? ReadNotepadPlusPlusRegistration(RegistryHive hive, RegistryView view)
     {
         try
         {
-            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
-            using var key = machine.OpenSubKey(NotepadPlusPlusKey);
+            using var root = RegistryKey.OpenBaseKey(hive, view);
+            using var key = root.OpenSubKey(NotepadPlusPlusKey);
             return key?.GetValue(null) as string;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)

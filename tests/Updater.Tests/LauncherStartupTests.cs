@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
@@ -89,25 +91,37 @@ internal static class LauncherStartupTests
         try
         {
             File.WriteAllText(executable, "");
-            var views = new List<RegistryView>();
-            var registered = LauncherSettingsEditor.CreateStartInfo(file, view =>
+            var queries = new List<(RegistryHive, RegistryView)>();
+            ProcessStartInfo? opened = null;
+            LauncherSettingsEditor.Open(file, info => opened = info, (hive, view) =>
             {
-                views.Add(view);
-                return view == RegistryView.Registry64 ? "\"relative.exe\"" : $"\"{executable}\"";
-            });
-            Check(registered.FileName == executable && !registered.UseShellExecute &&
-                registered.ArgumentList.SequenceEqual(["-n42", "-c7", file.Path]) &&
-                views.SequenceEqual([RegistryView.Registry64, RegistryView.Registry32]),
-                "Use the registered executable and pass line, column, and file as separate arguments.");
-            var unknown = LauncherSettingsEditor.CreateStartInfo(file with { Line = null, Column = null }, _ => executable);
-            Check(unknown.FileName == executable && unknown.ArgumentList.SequenceEqual([file.Path]),
+                queries.Add((hive, view));
+                return (hive, view) == (RegistryHive.CurrentUser, RegistryView.Registry32) ? $"\"{executable}\"" : "relative.exe";
+            }, usePerUserRegistration: true);
+            Check(opened is not null && opened.FileName == executable && !opened.UseShellExecute &&
+                opened.ArgumentList.SequenceEqual(["-n42", "-c7", file.Path]) &&
+                queries.SequenceEqual([(RegistryHive.CurrentUser, RegistryView.Registry64), (RegistryHive.CurrentUser, RegistryView.Registry32)]),
+                "Use per-user registrations first and pass line, column, and file as separate arguments.");
+            LauncherSettingsEditor.Open(file with { Line = null, Column = null }, info => opened = info,
+                (hive, _) => hive == RegistryHive.LocalMachine ? executable : throw new InvalidOperationException(), usePerUserRegistration: false);
+            Check(opened is not null && opened.FileName == executable && opened.ArgumentList.SequenceEqual([file.Path]),
                 "A registered Notepad++ opens the file even when coordinates are unavailable.");
             foreach (string? bad in new[] { null, executable + " /argument", executable + ".missing.exe", "notepad++.exe" })
             {
-                var fallback = LauncherSettingsEditor.CreateStartInfo(file, _ => bad);
-                Check(fallback.FileName == Path.Combine(Environment.SystemDirectory, "notepad.exe") &&
-                    fallback.ArgumentList.SequenceEqual([file.Path]), "A missing or invalid registration falls back to Windows Notepad.");
+                LauncherSettingsEditor.Open(file, info => opened = info, (_, _) => bad, usePerUserRegistration: true);
+                Check(opened is not null && opened.FileName == Path.Combine(Environment.SystemDirectory, "notepad.exe") &&
+                    opened.ArgumentList.SequenceEqual([file.Path]), "A missing or invalid registration falls back to Windows Notepad.");
             }
+            var attempts = new List<string>();
+            LauncherSettingsEditor.Open(file, info =>
+            {
+                attempts.Add(info.FileName);
+                if (info.FileName == executable) throw new Win32Exception(193);
+                opened = info;
+            }, (_, _) => executable, usePerUserRegistration: true);
+            Check(attempts.SequenceEqual([executable, Path.Combine(Environment.SystemDirectory, "notepad.exe")]) &&
+                opened is not null && opened.ArgumentList.SequenceEqual([file.Path]),
+                "When Windows cannot start Notepad++, skip duplicate registrations and open Notepad without position switches.");
         }
         finally
         {

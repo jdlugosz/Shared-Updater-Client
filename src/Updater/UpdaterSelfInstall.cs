@@ -71,7 +71,7 @@ internal static class UpdaterSelfInstall
         bool started = false;
         try
         {
-            if (!CanRunPrivateWorker())
+            if (!CanRunUserExecutable())
                 throw new UpdateException("Open the Updater without administrator privileges to start Setup.");
             var installed = ReadInstallation(InstallScope.User) ?? ReadInstallation(InstallScope.Machine);
             if (installed is null || !PathsMatch(installed.Path, Environment.ProcessPath) ||
@@ -200,7 +200,7 @@ internal static class UpdaterSelfInstall
         bool accepted = false;
         try
         {
-            if (!CanRunPrivateWorker() || !IsWorkerStage(stage))
+            if (!CanRunUserExecutable() || !IsWorkerStage(stage))
                 return 1;
             privateStage = true;
             accepted = AcceptHandoff(stage);
@@ -294,7 +294,7 @@ internal static class UpdaterSelfInstall
     {
         string? token = Environment.GetEnvironmentVariable(CleanupVariable);
         Environment.SetEnvironmentVariable(CleanupVariable, null);
-        if (!Guid.TryParseExact(token, "N", out _) || !CanRunPrivateWorker())
+        if (!Guid.TryParseExact(token, "N", out _) || !CanRunUserExecutable())
             return;
 
         string stage = Path.Combine(StagingRoot(), token!);
@@ -599,11 +599,11 @@ internal static class UpdaterSelfInstall
         return ready.Set() && accepted.WaitOne(TimeSpan.FromSeconds(10));
     }
 
-    private static bool CanRunPrivateWorker()
+    internal static bool CanRunUserExecutable()
     {
         const int tokenElevation = 20;
         using var identity = WindowsIdentity.GetCurrent();
-        // A helper in a user-writable location must not inherit an elevated token.
+        // An executable selected from a user-writable location or setting must not inherit an elevated token.
         return !identity.IsSystem && GetTokenInformation(identity.AccessToken, tokenElevation, out int elevated, sizeof(int), out _) && elevated == 0;
     }
 

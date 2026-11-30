@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Security;
 
@@ -422,8 +421,7 @@ internal static class LauncherRecovery
         {
             if (LauncherStartupMonitor.GetEditableSettingsPath(source.Path) is not { } file)
                 throw new IOException("The settings file is no longer available.");
-            var start = LauncherSettingsEditor.CreateStartInfo(source with { Path = file });
-            using var editor = Process.Start(start) ?? throw new IOException("Windows could not start the editor.");
+            LauncherSettingsEditor.Open(source with { Path = file });
             // Give the editor room to open over the review window.
             form.TopMost = false;
         }
