@@ -10,7 +10,10 @@ namespace SharedUpdater;
 internal sealed class PackageBrowser : Form
 {
     private const string VersionIcon = "ⓘ";
+    private const string HelpUrl = "https://updates.dlugosz.enterprises/downloads/shared-updater/help/";
     private const int RowTipDuration = 30_000;
+    private const int DefaultDpi = 96;
+    private static readonly Size DefaultClientSize = new(850, 440);
     private enum RowMarker { None, Installed, Older, Downloaded }
 
     private readonly UpdateTransport transport;
@@ -23,9 +26,12 @@ internal sealed class PackageBrowser : Form
     private readonly string? runningUpdaterVersion = UpdatePolicy.RunningUpdaterVersion;
     private readonly Artifact? updaterUpgrade;
     private readonly Font upgradeFont;
+    private readonly Icon catalogIcon = new(typeof(PackageBrowser), "updater.ico");
     private string? track;
     private uint cadenceDays;
     private ImageList? rowImages;
+    private Font? recommendedRowFont;
+    private int columnDpi = DefaultDpi;
     private ListViewItem? hoveredRow;
     private readonly ListView packages = new()
     {
@@ -42,19 +48,18 @@ internal sealed class PackageBrowser : Form
     {
         DropDownStyle = ComboBoxStyle.DropDownList, Width = 100, DropDownWidth = 220, AccessibleName = "Update track"
     };
-    private readonly NumericUpDown cadence = new()
+    private readonly CadenceInput cadence = new()
     {
-        Width = 58, Maximum = uint.MaxValue, AccessibleName = "Days between automatic checks",
+        Width = 64, Maximum = uint.MaxValue, AccessibleName = "Days between automatic checks",
         AccessibleDescription = "Enter zero to turn off automatic checks."
     };
     private readonly Label cadenceCaption = new() { Text = "Check &every", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly ToolTip toolTip = new() { ShowAlways = true };
     private readonly System.Windows.Forms.Timer rowTipDelay = new() { Interval = 450 };
-    private readonly Button information = new() { Text = "Open &information page", AutoSize = true };
-    private readonly Button download = new() { Text = "&Download…", AutoSize = true };
-    private readonly Button install = new() { Text = "&Install…", AutoSize = true };
-    private readonly Button skipBuild = new() { Text = "S&kip build", AutoSize = true };
-    private readonly Button cancel = new() { Text = "&Cancel download", AutoSize = true, Enabled = false };
+    private readonly CatalogButton information = new("Information &page", CatalogButton.Symbol.Web);
+    private readonly CatalogButton download = new("&Download…", CatalogButton.Symbol.Download);
+    private readonly CatalogButton install = new("&Install…", CatalogButton.Symbol.Bolt, CatalogButton.Accent.Install, bold: true);
+    private readonly CatalogButton skipBuild = new("S&kip build");
     private readonly PackageStatusLabel status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false };
     private readonly (LauncherUpdateReceipt Receipt, Artifact Current, Artifact Previous)? archiveRestore;
     private CancellationTokenSource? transfer;
@@ -73,8 +78,7 @@ internal sealed class PackageBrowser : Form
         LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
     {
         using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice, skips, revertTarget);
-        if (anchor is BrowserAnchor about)
-            BrowserPlacement.Attach(browser, about);
+        BrowserPlacement.Attach(browser, anchor);
         browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
         return new(browser.updaterHandoffAccepted, browser.setupReview, browser.startupPlan);
@@ -84,6 +88,7 @@ internal sealed class PackageBrowser : Form
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, PackageStatus? resumeNotice = null,
         LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
     {
+        SuspendLayout();
         this.transport = transport;
         this.feed = feed;
         registration = settings.Registration;
@@ -96,9 +101,10 @@ internal sealed class PackageBrowser : Form
         track = settings.Track;
         upgradeFont = new Font(packages.Font, FontStyle.Bold);
         Text = UpdaterWindowTitle.ForFeed(feed);
+        Icon = catalogIcon;
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(850, 440);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = DefaultClientSize;
         MinimumSize = new Size(560, 350);
 
         packages.Columns.Add("Title", 235);
@@ -146,8 +152,8 @@ internal sealed class PackageBrowser : Form
         cadence.ValueChanged += (_, _) => ChangeCadence();
         cadencePreference.Controls.AddRange([cadenceCaption, cadence, daysLabel]);
         preferences.Controls.AddRange([installed, trackPreference, cadencePreference]);
-        packages.HandleCreated += (_, _) => RefreshRowImages(preferences);
-        packages.DpiChangedAfterParent += (_, _) => RefreshRowImages(preferences);
+        packages.HandleCreated += (_, _) => RefreshPackageMetrics(preferences);
+        packages.DpiChangedAfterParent += (_, _) => RefreshPackageMetrics(preferences);
         var headerRow = new RowStyle(SizeType.Absolute, cadence.Height + cadence.Margin.Vertical);
         var header = CreateHeader(preferences, headerRow);
 
@@ -159,10 +165,23 @@ internal sealed class PackageBrowser : Form
             WrapContents = true,
             Margin = Padding.Empty
         };
-        actions.Controls.AddRange([information, download, install, skipBuild, cancel]);
-        var dismiss = new Button { Text = "&Dismiss", AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        actions.Controls.AddRange([information, download, install, skipBuild]);
+        var dismiss = new CatalogButton("&Dismiss", CatalogButton.Symbol.Close);
         dismiss.Click += (_, _) => Close();
         CancelButton = dismiss;
+        var help = new CatalogButton("", CatalogButton.Symbol.Help, CatalogButton.Accent.Help)
+        {
+            AccessibleName = "Help",
+            AccessibleDescription = "Opens Shared Updater Client help in your browser."
+        };
+        help.Click += (_, _) => OpenBrowserPage(HelpUrl, "Windows couldn’t open the Updater help page.");
+        toolTip.SetToolTip(help, "Shared Updater Client help");
+        var windowActions = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+            Margin = Padding.Empty, Anchor = AnchorStyles.Top | AnchorStyles.Right
+        };
+        windowActions.Controls.AddRange([dismiss, help]);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4,
             Padding = new Padding(10) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -174,7 +193,7 @@ internal sealed class PackageBrowser : Form
         layout.Controls.Add(header, 0, 0);
         layout.Controls.Add(packages, 0, 1);
         layout.Controls.Add(actions, 0, 2);
-        layout.Controls.Add(dismiss, 1, 2);
+        layout.Controls.Add(windowActions, 1, 2);
         layout.Controls.Add(status, 0, 3);
         layout.SetColumnSpan(header, 2);
         layout.SetColumnSpan(packages, 2);
@@ -183,10 +202,9 @@ internal sealed class PackageBrowser : Form
 
         packages.SelectedIndexChanged += (_, _) => UpdateButtons();
         information.Click += (_, _) => OpenInformationPage();
-        download.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: false);
+        download.Click += async (_, _) => await DownloadOrCancelAsync();
         install.Click += async (_, _) => await DownloadSelectedAsync(installAfterDownload: true);
         skipBuild.Click += (_, _) => ChangeBuildSkip();
-        cancel.Click += (_, _) => transfer?.Cancel();
         var (revert, ambiguous) = revertTarget is null ? (null, false) :
             FindRevertArtifact(feed, registration, revertTarget.Version, revertTarget.Archive);
         if (revert is not null && !ProductInstaller.CanInstall(feed.Suite, revert, applicationScope))
@@ -218,6 +236,16 @@ internal sealed class PackageBrowser : Form
         else if (resumeNotice is not null)
             status.Set(resumeNotice.Text, resumeNotice.Kind);
         UpdateButtons();
+        AutoScaleDimensions = new SizeF(DefaultDpi, DefaultDpi);
+        ResumeLayout(performLayout: true);
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        // The window frame now uses the opening monitor's DPI. Set the client
+        // size before the Load handlers fit the window beside Launcher's About box.
+        ClientSize = LogicalToDeviceUnits(DefaultClientSize);
+        base.OnLoad(e);
     }
 
     internal static (Artifact? Artifact, bool Ambiguous) FindRevertArtifact(AtomFeed feed, SuiteRegistration? registration,
@@ -315,18 +343,19 @@ internal sealed class PackageBrowser : Form
         UpdateVersionButton();
         header.HandleCreated += (_, _) => QueueHeaderFit();
         header.SizeChanged += (_, _) => QueueHeaderFit();
+        header.DpiChangedAfterParent += (_, _) => QueueHeaderFit();
         preferences.PaddingChanged += (_, _) => QueueHeaderFit();
         version.Click += (_, _) => ShowUpdaterPackages(!showUpdaterArtifacts);
         updateNotice.LinkClicked += (_, _) => ShowUpdaterPackages(true, updaterUpgrade);
         return header;
     }
 
-    private int TitleInset => packages.DeviceDpi * 24 / 96;
+    private int TitleInset => packages.LogicalToDeviceUnits(24);
 
     private void DrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
     {
         e.DrawBackground();
-        int inset = e.ColumnIndex == 0 ? TitleInset : packages.DeviceDpi * 7 / 96;
+        int inset = e.ColumnIndex == 0 ? TitleInset : packages.LogicalToDeviceUnits(7);
         if (e.Bounds.Width <= inset)
             return;
         var text = Rectangle.FromLTRB(e.Bounds.Left + inset, e.Bounds.Top, e.Bounds.Right, e.Bounds.Bottom);
@@ -336,10 +365,43 @@ internal sealed class PackageBrowser : Form
             TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
     }
 
-    private void RefreshRowImages(FlowLayoutPanel preferences)
+    private void RefreshPackageMetrics(FlowLayoutPanel preferences)
     {
-        preferences.Padding = new Padding(TitleInset - 2, 0, 0, 0);
-        int size = packages.DeviceDpi * 16 / 96;
+        SetHoveredRow(null);
+        preferences.Padding = new Padding(packages.LogicalToDeviceUnits(22), 0, 0, 0);
+        tracks.DropDownWidth = packages.LogicalToDeviceUnits(220);
+
+        int dpi = packages.DeviceDpi;
+        if (columnDpi != dpi)
+        {
+            // The ListView stores its header widths in pixels, including widths the user resized.
+            foreach (ColumnHeader column in packages.Columns)
+                column.Width = (int)Math.Round(column.Width * (double)dpi / columnDpi);
+            columnDpi = dpi;
+        }
+
+        RefreshRowImages(packages.LogicalToDeviceUnits(16));
+        // Wait for WinForms to finish adding the native ListView items after handle creation.
+        packages.BeginInvoke(RefreshRecommendedRowFont);
+    }
+
+    private void RefreshRecommendedRowFont()
+    {
+        if (!packages.IsHandleCreated)
+            return;
+        // ListView items do not receive DPI notifications for their custom fonts.
+        var previousFont = recommendedRowFont;
+        recommendedRowFont = new Font(packages.Font, FontStyle.Bold);
+        foreach (ListViewItem item in packages.Items)
+        {
+            if (ReferenceEquals(item.Font, previousFont ?? upgradeFont))
+                item.Font = recommendedRowFont;
+        }
+        previousFont?.Dispose();
+    }
+
+    private void RefreshRowImages(int size)
+    {
         var images = new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit };
         _ = images.Handle;
         using (var empty = new Bitmap(size, size))
@@ -491,7 +553,8 @@ internal sealed class PackageBrowser : Form
         rowTipDelay.Stop();
         Point pointer = packages.PointToClient(Cursor.Position);
         if (hoveredRow is { } item && RowAt(pointer) == item)
-            toolTip.Show(item.ToolTipText, packages, pointer.X + 12, pointer.Y + 20, RowTipDuration);
+            toolTip.Show(item.ToolTipText, packages, pointer.X + packages.LogicalToDeviceUnits(12),
+                pointer.Y + packages.LogicalToDeviceUnits(20), RowTipDuration);
     }
 
     private static void SelectPackage(ListViewItem item)
@@ -514,7 +577,7 @@ internal sealed class PackageBrowser : Form
             bool updaterAvailable = artifact.Id == updaterUpgrade?.Id;
             bool updaterUpdate = updaterAvailable && UpdaterSelfInstall.CanStart(artifact);
             bool recommended = applicationUpdate || updaterUpdate;
-            item.Font = recommended ? upgradeFont : packages.Font;
+            item.Font = recommended ? recommendedRowFont ?? upgradeFont : null;
             string marker = MarkerText((RowMarker)item.ImageIndex);
             item.SubItems[4].Text = recommended ? "Recommended" : updaterAvailable ? "Newer version" :
                 IsSkipped(artifact) ? (marker.Length == 0 ? "Skipped" : $"{marker} · skipped") : marker;
@@ -594,9 +657,21 @@ internal sealed class PackageBrowser : Form
         var artifact = SelectedArtifact;
         bool ready = transfer is null && artifact is not null;
         information.Enabled = ready;
-        download.Enabled = ready;
+        if (transfer is null)
+        {
+            download.SetAction("&Download…", CatalogButton.Symbol.Download);
+            download.Enabled = ready;
+        }
+        else
+        {
+            download.SetAction("&Cancel", CatalogButton.Symbol.Cancel, CatalogButton.Accent.Cancel);
+            download.Enabled = !setupRunning && !transfer.IsCancellationRequested;
+        }
         bool canInstall = artifact is not null && CanInstall(artifact);
-        install.Text = artifact is not null && CanRestore(artifact) ? "&Revert…" : "&Install…";
+        if (artifact is not null && CanRestore(artifact))
+            install.SetAction("&Revert…", CatalogButton.Symbol.Revert);
+        else
+            install.SetAction("&Install…", CatalogButton.Symbol.Bolt, CatalogButton.Accent.Install);
         install.Visible = canInstall;
         install.Enabled = ready && canInstall;
         bool canSkip = artifact is not null && CanSkipBuild(artifact);
@@ -609,7 +684,6 @@ internal sealed class PackageBrowser : Form
             toolTip.SetToolTip(skipBuild, skipped ? "Allow automatic updates to this build." :
                 "Skip this build for automatic updates on every track.");
         }
-        cancel.Enabled = transfer is not null && !setupRunning;
         tracks.Enabled = transfer is null && tracks.Items.Count > 0;
         cadence.Enabled = transfer is null;
     }
@@ -651,15 +725,19 @@ internal sealed class PackageBrowser : Form
 
     private void OpenInformationPage()
     {
-        if (SelectedArtifact is not { } artifact)
-            return;
+        if (SelectedArtifact is { } artifact)
+            OpenBrowserPage(artifact.InformationUri.AbsoluteUri, "Windows couldn’t open the information page.");
+    }
+
+    private void OpenBrowserPage(string url, string failureMessage)
+    {
         try
         {
-            using var browser = Process.Start(new ProcessStartInfo(artifact.InformationUri.AbsoluteUri) { UseShellExecute = true });
+            using var browser = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
         catch (Win32Exception)
         {
-            status.Set("Windows couldn’t open the information page.", PackageStatusKind.Error);
+            status.Set(failureMessage, PackageStatusKind.Error);
         }
     }
 
@@ -707,7 +785,7 @@ internal sealed class PackageBrowser : Form
         using var cancellation = new CancellationTokenSource();
         transfer = cancellation;
         UpdateButtons();
-        cancel.Focus();
+        download.Focus();
         status.Set($"Downloading and verifying {artifact.DisplayTitle} {artifact.Version}…");
         try
         {
@@ -802,6 +880,19 @@ internal sealed class PackageBrowser : Form
         }
     }
 
+    private async Task DownloadOrCancelAsync()
+    {
+        if (transfer is null)
+        {
+            await DownloadSelectedAsync(installAfterDownload: false);
+        }
+        else if (download.Enabled)
+        {
+            transfer.Cancel();
+            UpdateButtons();
+        }
+    }
+
     private async Task InstallPackageAsync(Artifact artifact, CancellationToken cancellationToken)
     {
         using var setup = await ProductInstaller.PrepareAsync(transport, artifact, cancellationToken,
@@ -836,9 +927,11 @@ internal sealed class PackageBrowser : Form
         if (disposing)
         {
             rowImages?.Dispose();
+            recommendedRowFont?.Dispose();
             rowTipDelay.Dispose();
             toolTip.Dispose();
             upgradeFont.Dispose();
+            catalogIcon.Dispose();
         }
     }
 

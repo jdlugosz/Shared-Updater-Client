@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Security;
+using System.Text.Json;
 
 namespace SharedUpdater;
 
@@ -6,7 +8,98 @@ internal readonly record struct BrowserAnchor(nint Window, uint ProcessId);
 
 internal static class BrowserPlacement
 {
-    internal static void Attach(Form browser, BrowserAnchor anchor)
+    private static readonly Size CompactMinimum = new(360, 220);
+
+    private sealed record SavedPlacement(int X, int Y, int Width, int Height, bool Maximized)
+    {
+        internal Rectangle Bounds => new(X, Y, Width, Height);
+
+        internal bool HasValidBounds => Width > 0 && Height > 0 &&
+            (long)X + Width <= int.MaxValue && (long)Y + Height <= int.MaxValue;
+    }
+
+    internal static void Attach(Form browser, BrowserAnchor? anchor, string? stateFile = null)
+    {
+        if (stateFile is null)
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (local.Length != 0)
+                stateFile = Path.Combine(local, "Długosz", "Updater", "CatalogWindow.json");
+        }
+
+        if (stateFile is not null && Read(stateFile) is { } saved)
+            AttachSaved(browser, saved);
+        else if (anchor is { } owner)
+            AttachBeside(browser, owner);
+
+        if (stateFile is not null)
+            browser.FormClosed += (_, _) => Save(stateFile, browser);
+    }
+
+    private static SavedPlacement? Read(string path)
+    {
+        try
+        {
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            var saved = JsonSerializer.Deserialize<SavedPlacement>(file);
+            return saved is { HasValidBounds: true } ? saved : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void Save(string path, Form browser)
+    {
+        var bounds = browser.WindowState == FormWindowState.Normal ? browser.Bounds : browser.RestoreBounds;
+        var saved = new SavedPlacement(bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            browser.WindowState == FormWindowState.Maximized);
+        if (!saved.HasValidBounds)
+            return;
+
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(saved));
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            try { File.Delete(temporary); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException or SecurityException) { }
+        }
+    }
+
+    private static void AttachSaved(Form browser, SavedPlacement saved)
+    {
+        var initialArea = Screen.GetWorkingArea(saved.Bounds);
+        browser.StartPosition = FormStartPosition.Manual;
+        browser.Location = initialArea.Location;
+        browser.Load += (_, _) =>
+        {
+            var area = Screen.GetWorkingArea(saved.Bounds);
+            if (area != initialArea)
+                browser.Location = area.Location;
+            var bounds = FitToWorkArea(saved.Bounds, area, browser.LogicalToDeviceUnits(CompactMinimum));
+            browser.MinimumSize = FitSize(browser.MinimumSize, bounds.Size);
+            browser.Bounds = bounds;
+        };
+        if (saved.Maximized)
+            browser.Shown += (_, _) => browser.WindowState = FormWindowState.Maximized;
+    }
+
+    internal static Rectangle FitToWorkArea(Rectangle saved, Rectangle area, Size minimum)
+    {
+        minimum = FitSize(minimum, area.Size);
+        var width = Math.Clamp(saved.Width, minimum.Width, area.Width);
+        var height = Math.Clamp(saved.Height, minimum.Height, area.Height);
+        return new Rectangle(Math.Clamp(saved.X, area.Left, area.Right - width),
+            Math.Clamp(saved.Y, area.Top, area.Bottom - height), width, height);
+    }
+
+    private static void AttachBeside(Form browser, BrowserAnchor anchor)
     {
         if (!TryReadAnchor(anchor, out var owner))
             return;
@@ -14,7 +107,7 @@ internal static class BrowserPlacement
         var initialArea = Screen.FromRectangle(owner).WorkingArea;
         browser.StartPosition = FormStartPosition.Manual;
         browser.Location = initialArea.Location;
-        browser.MinimumSize = new Size(360, 220);
+        browser.MinimumSize = CompactMinimum;
         browser.Load += (_, _) =>
         {
             if (TryReadAnchor(anchor, out var currentOwner))

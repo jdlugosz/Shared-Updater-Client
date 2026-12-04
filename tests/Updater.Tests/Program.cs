@@ -45,6 +45,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Launcher review follows verified Setup, returns from the catalog, and yields to Updater Setup", () => RunSync(CheckRecoveryCatalogFlow)),
     ("Standalone Launcher recovery browses only by request and reopens offline diagnostics", () => RunSync(CheckStandaloneRecoveryCatalog)),
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
+    ("Package browser restores wholly inside the current monitor work area", () => RunSync(CheckRestoredPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
@@ -984,6 +985,22 @@ static void CheckPlacement()
     Require(below == new Rectangle(-950, -412, 860, 412), "Fit below About on a monitor with negative coordinates.");
     Require(BrowserPlacement.AdjacentBounds(new Rectangle(20, 10, 810, 460),
         new Rectangle(0, 0, 850, 500), preferred, minimum, 8) is null, "Report when a screen has no adjacent space.");
+}
+
+static void CheckRestoredPlacement()
+{
+    var area = new Rectangle(-1600, 60, 1600, 840);
+    var minimum = new Size(360, 220);
+    var visible = new Rectangle(-1450, 90, 870, 490);
+    Require(BrowserPlacement.FitToWorkArea(visible, area, minimum) == visible,
+        "Preserve a visible window on a monitor with negative desktop coordinates.");
+    Require(BrowserPlacement.FitToWorkArea(new Rectangle(-120, 720, 900, 480), area, minimum) ==
+        new Rectangle(-900, 420, 900, 480), "Move both edges back inside the work area.");
+    Require(BrowserPlacement.FitToWorkArea(new Rectangle(2400, 2100, 2400, 1800), area, minimum) == area,
+        "Shrink a window from a wider or taller display and make it visible.");
+    var smallArea = new Rectangle(10, 20, 320, 180);
+    Require(BrowserPlacement.FitToWorkArea(visible, smallArea, minimum) == smallArea,
+        "A work area smaller than the compact window minimum still contains the entire window.");
 }
 
 static async Task CheckTransportAsync()

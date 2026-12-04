@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>Updater</AssemblyName>
+    <ApplicationIcon>updater.ico</ApplicationIcon>
     <RootNamespace>SharedUpdater</RootNamespace>
     <Copyright>Copyright © 2026 John Długosz</Copyright>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -20,6 +21,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Updater.Tests" />
     <InternalsVisibleTo Include="Updater.ArchiveRevert.Qa" />
+    <EmbeddedResource Include="updater.ico" LogicalName="SharedUpdater.updater.ico" />
   </ItemGroup>
   <ItemGroup Condition="'$(LauncherArchiveSigningCertificate)' != ''">
     <EmbeddedResource Include="$(LauncherArchiveSigningCertificate)" LogicalName="SharedUpdater.LauncherArchiveSigner.cer" />
