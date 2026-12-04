@@ -2,6 +2,11 @@
 
 Use the x64 Setup executable. On a fresh installation, choose the scope on the first page. **Just me** is the default. During an upgrade, the first page shows the existing scope and Setup keeps it.
 
+To preselect the scope on a fresh installation, open Setup with
+`UpdaterInstallScope=PerMachine` for **All users** or `UpdaterInstallScope=PerUser` for
+**Just me**. Setup still waits for **Install**. The existing installation's
+scope takes precedence during an upgrade.
+
 | Scope | Install location | Discovery hive |
 | --- | --- | --- |
 | Just me | `%LOCALAPPDATA%\Programs\Długosz\Updater` | HKCU |

@@ -41,11 +41,11 @@ struct ScopeOverride {
     BOOTSTRAPPER_SCOPE scope = BOOTSTRAPPER_SCOPE_DEFAULT;
 };
 
-ScopeOverride ReadScopeOverride(IBootstrapperEngine& engine)
+ScopeOverride ReadScopeOverride(IBootstrapperEngine& engine, const wchar_t* name)
 {
     wchar_t value[16]{};
     SIZE_T length = ARRAYSIZE(value);
-    if (FAILED(engine.GetVariableString(L"UpdaterUpgradeScope", value, &length))) {
+    if (FAILED(engine.GetVariableString(name, value, &length))) {
         return {};
     }
 
@@ -185,13 +185,18 @@ BOOTSTRAPPER_SCOPE FindRelatedBundleScope(const BA_ONDETECTRELATEDBUNDLE_ARGS& b
     return BOOTSTRAPPER_SCOPE_DEFAULT;
 }
 
+const wchar_t* SetupScopeName(BOOTSTRAPPER_SCOPE scope)
+{
+    return scope == BOOTSTRAPPER_SCOPE_PER_MACHINE ? L"PerMachine" : L"PerUser";
+}
+
 HRESULT SetSetupScope(IBootstrapperEngine& engine, BOOTSTRAPPER_SCOPE scope)
 {
     if (scope == BOOTSTRAPPER_SCOPE_DEFAULT) {
         return engine.SetVariableString(L"SetupUpgradeScope", L"", FALSE);
     }
 
-    const auto* value = scope == BOOTSTRAPPER_SCOPE_PER_MACHINE ? L"PerMachine" : L"PerUser";
+    const auto* value = SetupScopeName(scope);
     const HRESULT result = engine.SetVariableString(L"WixStdBAScope", value, FALSE);
     if (FAILED(result)) {
         return result;
@@ -204,14 +209,22 @@ HRESULT BeginScopeDetection(ScopeDetection& state, BA_ONDETECTBEGIN_RESULTS& res
 {
     auto& engine = *state.engine;
     state.foundRelatedBundle = false;
-    const auto requested = ReadScopeOverride(engine);
+    const auto requested = ReadScopeOverride(engine, L"UpdaterUpgradeScope");
     state.requestedScope = requested.scope;
     const auto installed = FindInstalledMsiScopes();
 
     if (requested.useDefault) {
         const auto scope = installed.machine ? BOOTSTRAPPER_SCOPE_PER_MACHINE :
             installed.user ? BOOTSTRAPPER_SCOPE_PER_USER : BOOTSTRAPPER_SCOPE_DEFAULT;
-        return SetSetupScope(engine, scope);
+        const HRESULT result = SetSetupScope(engine, scope);
+        if (FAILED(result) || scope != BOOTSTRAPPER_SCOPE_DEFAULT) {
+            return result;
+        }
+
+        // A fresh install keeps both choices available. Only seed the radio selection.
+        const auto preferred = ReadScopeOverride(engine, L"UpdaterInstallScope").scope;
+        return preferred == BOOTSTRAPPER_SCOPE_DEFAULT ? S_OK :
+            engine.SetVariableString(L"WixStdBAScope", SetupScopeName(preferred), FALSE);
     }
 
     const auto installedScope = installed.machine == installed.user ? BOOTSTRAPPER_SCOPE_DEFAULT :
@@ -328,7 +341,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI BAFunctionsCreate(
     const auto* command = args->pCommand;
     const bool install = command && command->action == BOOTSTRAPPER_ACTION_INSTALL;
     const bool showAttention = install && command->display == BOOTSTRAPPER_DISPLAY_FULL &&
-        ReadScopeOverride(*args->pEngine).scope != BOOTSTRAPPER_SCOPE_DEFAULT;
+        ReadScopeOverride(*args->pEngine, L"UpdaterUpgradeScope").scope != BOOTSTRAPPER_SCOPE_DEFAULT;
     const UINT attentionMessage = showAttention ? RegisterWindowMessageW(L"Dlugosz.Updater.SetupAttention.v1") : 0;
     detection = {args->pEngine, false, BOOTSTRAPPER_SCOPE_DEFAULT, attentionMessage, nullptr, nullptr, nullptr, nullptr};
     const bool visibleInstall = install &&
