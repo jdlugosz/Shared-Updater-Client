@@ -1,3 +1,6 @@
+# Shared Updater Client - .gitignore
+# <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 .local/
 .vs/
 bin/

@@ -1,3 +1,6 @@
+<!-- Shared Updater Client - Shared-Updater-Client.slnx
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt. -->
+
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Updater/Updater.csproj" />

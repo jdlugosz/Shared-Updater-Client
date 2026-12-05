@@ -1,3 +1,6 @@
+// Shared Updater Client (Update checks) - src/Updater/UpdateTransport.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;

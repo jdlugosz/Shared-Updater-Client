@@ -1,3 +1,6 @@
+// Shared Updater Client (testing) - tests/Updater.Tests/LauncherQuickRollbackTests.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;

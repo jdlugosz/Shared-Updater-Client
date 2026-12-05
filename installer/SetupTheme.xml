@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Shared Updater Client (Setup) - installer/SetupTheme.xml
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz (adaptation). See LICENSE.txt. -->
+
 <!--
 Adapted from WiX Toolset 7.0.1 HyperlinkTheme.xml.
 https://github.com/wixtoolset/wix/blob/v7.0.1/src/ext/Bal/stdbas/Resources/HyperlinkTheme.xml

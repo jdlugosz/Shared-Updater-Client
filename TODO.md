@@ -1,3 +1,6 @@
+<!-- Shared Updater Client (documentation) - TODO.md
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt. -->
+
 # Shared Updater Client TODO
 
 ## Public Beta readiness

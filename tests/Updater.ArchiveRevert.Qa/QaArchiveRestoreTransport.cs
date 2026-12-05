@@ -1,3 +1,6 @@
+// Shared Updater Client (Archive Revert QA) - tests/Updater.ArchiveRevert.Qa/QaArchiveRestoreTransport.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Net;
 using System.Net.Http.Headers;
 

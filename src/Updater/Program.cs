@@ -1,3 +1,6 @@
+// Shared Updater Client - src/Updater/Program.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.ComponentModel;
 using System.Globalization;
 using System.Security;

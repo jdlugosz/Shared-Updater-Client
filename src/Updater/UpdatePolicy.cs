@@ -1,3 +1,6 @@
+// Shared Updater Client (Update checks) - src/Updater/UpdatePolicy.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;

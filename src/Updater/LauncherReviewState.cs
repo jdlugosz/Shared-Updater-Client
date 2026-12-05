@@ -1,3 +1,6 @@
+// Shared Updater Client (Launcher recovery) - src/Updater/LauncherReviewState.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Globalization;
 using System.Security;
 using Microsoft.Win32;

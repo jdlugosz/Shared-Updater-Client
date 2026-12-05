@@ -1,3 +1,6 @@
+// Shared Updater Client (Launcher recovery) - src/Updater/LauncherSkipState.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Security;

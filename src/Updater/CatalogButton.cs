@@ -1,4 +1,4 @@
-// Shared Updater Client - src/Updater/CatalogButton.cs
+// Shared Updater Client (Catalog) - src/Updater/CatalogButton.cs
 // <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
 
 using System.Drawing.Drawing2D;

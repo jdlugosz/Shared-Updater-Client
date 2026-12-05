@@ -1,3 +1,6 @@
+<!-- Shared Updater Client (documentation) - DESIGN.md
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt. -->
+
 # Shared Updater Client reference
 
 See the [application integration guide](INTEGRATION.md) for onboarding a new Windows product. The [server protocol](../Shared-Updater-Server/docs/protocol.md) specifies the HTTP and Atom fields.

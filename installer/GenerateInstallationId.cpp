@@ -1,3 +1,6 @@
+// Shared Updater Client (Setup) - installer/GenerateInstallationId.cpp
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>

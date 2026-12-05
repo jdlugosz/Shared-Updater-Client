@@ -1,3 +1,6 @@
+<!-- Shared Updater Client (Bootstrap prototype) - prototype/BootstrapDownload/README.md
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt. -->
+
 # PowerShell bootstrap download prototype
 
 `BootstrapDownload.exe` runs the sibling `Download.ps1` using the Windows PowerShell 5.1 that ships with Windows. It waits for the download and reports its outcome through the process exit code.

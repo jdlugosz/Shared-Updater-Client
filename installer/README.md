@@ -1,3 +1,6 @@
+<!-- Shared Updater Client (Setup) - installer/README.md
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt. -->
+
 # Shared Updater Client setup
 
 Use the x64 Setup executable. On a fresh installation, choose the scope on the first page. **Just me** is the default. During an upgrade, the first page shows the existing scope and Setup keeps it.

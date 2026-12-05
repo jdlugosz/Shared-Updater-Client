@@ -1,3 +1,6 @@
+# Shared Updater Client (Setup) - installer/Build.ps1
+# <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 param(
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
     [string] $Version = '1.0.15',

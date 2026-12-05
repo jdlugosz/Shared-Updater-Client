@@ -1,3 +1,6 @@
+// Shared Updater Client (Windows settings) - src/Updater/WindowsSettings.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Diagnostics;
 using System.Security;
 using System.Text;

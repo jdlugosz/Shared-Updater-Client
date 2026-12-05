@@ -1,3 +1,6 @@
+// Shared Updater Client (Package installation) - src/Updater/ProductInstaller.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;

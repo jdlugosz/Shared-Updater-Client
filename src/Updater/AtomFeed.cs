@@ -1,3 +1,6 @@
+// Shared Updater Client (Update checks) - src/Updater/AtomFeed.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Xml;

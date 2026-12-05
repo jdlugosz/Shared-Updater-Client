@@ -1,3 +1,6 @@
+// Shared Updater Client (Self-update) - src/Updater/UpdaterSetupSignature.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 

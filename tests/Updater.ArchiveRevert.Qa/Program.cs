@@ -1,3 +1,6 @@
+// Shared Updater Client (Archive Revert QA) - tests/Updater.ArchiveRevert.Qa/Program.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 namespace SharedUpdater.ArchiveRevertQa;
 
 internal static class Program

@@ -1,3 +1,6 @@
+// Shared Updater Client (Launcher recovery) - src/Updater/LauncherArchiveSignature.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 

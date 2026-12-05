@@ -1,3 +1,6 @@
+<!-- Shared Updater Client (documentation) - INTEGRATION.md
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt. -->
+
 # Integrating a Windows application with Shared Updater
 
 An application launches `Updater.exe` for its suite and installation scope. The

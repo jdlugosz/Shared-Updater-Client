@@ -1,3 +1,6 @@
+// Shared Updater Client (testing) - tests/Updater.Tests/Program.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Drawing;
 using System.IO.Compression;
 using System.Net;

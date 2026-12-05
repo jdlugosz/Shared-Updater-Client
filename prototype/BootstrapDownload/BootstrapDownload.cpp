@@ -1,3 +1,6 @@
+// Shared Updater Client (Bootstrap prototype) - prototype/BootstrapDownload/BootstrapDownload.cpp
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 

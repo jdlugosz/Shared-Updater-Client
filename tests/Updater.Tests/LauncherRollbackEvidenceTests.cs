@@ -1,3 +1,6 @@
+// Shared Updater Client (testing) - tests/Updater.Tests/LauncherRollbackEvidenceTests.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Security.AccessControl;
 using Microsoft.Win32;
 using SharedUpdater;

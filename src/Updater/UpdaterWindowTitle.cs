@@ -1,3 +1,6 @@
+// Shared Updater Client - src/Updater/UpdaterWindowTitle.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 namespace SharedUpdater;
 
 internal static class UpdaterWindowTitle

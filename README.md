@@ -1,3 +1,6 @@
+<!-- Shared Updater Client - README.md
+     <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt. -->
+
 # Shared Updater Client
 
 Shared Updater Client is an on-demand Windows helper for Launcher and other Długosz Application Suites. It checks the Shared Updater Server, shows available packages, and saves downloads after verifying their published length and SHA-256 digest.

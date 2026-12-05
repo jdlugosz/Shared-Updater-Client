@@ -1,3 +1,6 @@
+// Shared Updater Client (Catalog) - src/Updater/PackageStatus.cs
+// <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 using System.Drawing.Drawing2D;
 
 namespace SharedUpdater;

@@ -1,3 +1,6 @@
+# Shared Updater Client (Bootstrap prototype) - prototype/BootstrapDownload/Download.ps1
+# <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
+
 param(
     [string] $Uri,
     [string] $Destination,
