@@ -74,39 +74,49 @@ internal sealed class PackageBrowser : Form
     private bool showUpdaterArtifacts;
     private LauncherSkipSnapshot? skips;
     private readonly SuiteIdentity requestingSuite;
+    private readonly bool updaterOnly;
+    private readonly Label? maintainerNotice;
 
     internal readonly record struct Outcome(bool UpdaterHandoffAccepted, LauncherUpdateReceipt? SetupReview, LauncherStartupPlan? StartupPlan);
 
-    internal static Outcome Show(SuiteIdentity requestingSuite, AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
+    internal static Outcome Show(SuiteIdentity requestingSuite, AtomFeed feed, UpdateTransport transport, SuiteSettings? settings, BrowserAnchor? anchor,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, PackageStatus? resumeNotice = null,
-        LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
+        LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null, string? maintainerMessage = null)
     {
         using var browser = new PackageBrowser(requestingSuite, feed, transport, settings, anchor, applicationScope,
-            showUpdaterArtifacts, resumeNotice, skips, revertTarget);
+            showUpdaterArtifacts, resumeNotice, skips, revertTarget, maintainerMessage);
         BrowserPlacement.Attach(browser, anchor);
         browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
         return new(browser.updaterHandoffAccepted, browser.setupReview, browser.startupPlan);
     }
 
-    private PackageBrowser(SuiteIdentity requestingSuite, AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
+    internal static void ShowMaintainer(SuiteIdentity requestingSuite, AtomFeed feed, UpdateTransport transport, string message,
+        BrowserAnchor? anchor, InstallScope? scope, PackageStatus? resumeNotice)
+    {
+        Show(requestingSuite, feed, transport, null, anchor, scope, showUpdaterArtifacts: true,
+            resumeNotice: resumeNotice, maintainerMessage: message);
+    }
+
+    private PackageBrowser(SuiteIdentity requestingSuite, AtomFeed feed, UpdateTransport transport, SuiteSettings? settings, BrowserAnchor? anchor = null,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, PackageStatus? resumeNotice = null,
-        LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
+        LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null, string? maintainerMessage = null)
     {
         SuspendLayout();
         this.transport = transport;
         this.feed = feed;
         this.requestingSuite = requestingSuite;
-        registration = settings.Registration;
+        updaterOnly = maintainerMessage is not null;
+        registration = settings?.Registration;
         this.applicationScope = applicationScope;
         this.anchor = anchor;
         this.showUpdaterArtifacts = showUpdaterArtifacts;
         this.skips = skips;
         history = DownloadHistory.Load(out historyReadFailed);
         updaterUpgrade = UpdatePolicy.FindUpdaterUpgrade(feed, runningUpdaterVersion, UpdatePolicy.NativePlatform);
-        track = settings.Track;
+        track = settings?.Track;
         upgradeFont = new Font(packages.Font, FontStyle.Bold);
-        Text = UpdaterWindowTitle.ForFeed(feed);
+        Text = updaterOnly ? UpdaterWindowTitle.Default : UpdaterWindowTitle.ForFeed(feed);
         Icon = catalogIcon;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -143,7 +153,7 @@ internal sealed class PackageBrowser : Form
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Left,
             WrapContents = false, Margin = Padding.Empty
         };
-        tracks.Items.AddRange(UpdatePolicy.SelectableTracks(feed, registration, settings.KnownTracks, track));
+        tracks.Items.AddRange(UpdatePolicy.SelectableTracks(feed, registration, settings?.KnownTracks ?? [], track));
         tracks.SelectedIndex = tracks.Items.IndexOf(track ?? UpdatePolicy.ReleaseTrack);
         tracks.SelectionChangeCommitted += (_, _) => ChangeTrack();
         trackPreference.Controls.AddRange([trackLabel, tracks]);
@@ -154,10 +164,19 @@ internal sealed class PackageBrowser : Form
         };
         var daysLabel = new Label { Text = "days", AutoSize = true, Anchor = AnchorStyles.Left };
         cadence.Anchor = AnchorStyles.Left;
-        DisplayCadence(settings.CadenceDays);
+        DisplayCadence(settings?.CadenceDays ?? 0);
         cadence.ValueChanged += (_, _) => ChangeCadence();
         cadencePreference.Controls.AddRange([cadenceCaption, cadence, daysLabel]);
-        preferences.Controls.AddRange([installed, trackPreference, cadencePreference]);
+        if (maintainerMessage is not null)
+        {
+            maintainerNotice = new Label { Text = maintainerMessage, UseMnemonic = false, AutoSize = true,
+                Margin = new Padding(0, 4, 8, 4), Anchor = AnchorStyles.Left };
+            preferences.Controls.Add(maintainerNotice);
+        }
+        else
+        {
+            preferences.Controls.AddRange([installed, trackPreference, cadencePreference]);
+        }
         packages.HandleCreated += (_, _) => RefreshPackageMetrics(preferences);
         packages.DpiChangedAfterParent += (_, _) => RefreshPackageMetrics(preferences);
         var headerRow = new RowStyle(SizeType.Absolute, cadence.Height + cadence.Margin.Vertical);
@@ -310,6 +329,8 @@ internal sealed class PackageBrowser : Form
             var button = version.GetPreferredSize(Size.Empty) + version.Margin.Size;
             var notice = updateNotice.Visible ? updateNotice.GetPreferredSize(Size.Empty) + updateNotice.Margin.Size : Size.Empty;
             int available = Math.Max(1, header.ClientSize.Width - button.Width - notice.Width);
+            if (maintainerNotice is not null)
+                maintainerNotice.MaximumSize = new Size(Math.Max(1, available - maintainerNotice.Margin.Horizontal), 0);
             var left = preferences.GetPreferredSize(new Size(available, 0));
             int height = Math.Max(left.Height, Math.Max(button.Height, notice.Height));
             if (headerRow.Height != height)
@@ -351,7 +372,10 @@ internal sealed class PackageBrowser : Form
         header.SizeChanged += (_, _) => QueueHeaderFit();
         header.DpiChangedAfterParent += (_, _) => QueueHeaderFit();
         preferences.PaddingChanged += (_, _) => QueueHeaderFit();
-        version.Click += (_, _) => ShowUpdaterPackages(!showUpdaterArtifacts);
+        if (updaterOnly)
+            version.Enabled = false;
+        else
+            version.Click += (_, _) => ShowUpdaterPackages(!showUpdaterArtifacts);
         updateNotice.LinkClicked += (_, _) => ShowUpdaterPackages(true, updaterUpgrade);
         return header;
     }
@@ -462,7 +486,8 @@ internal sealed class PackageBrowser : Form
         string primary = registration?.Package ?? feed.Suite;
         var updaterRegistration = runningUpdaterVersion is null ? null :
             new SuiteRegistration(UpdatePolicy.UpdaterPackage, runningUpdaterVersion, null);
-        var visible = feed.Artifacts.Where(artifact => UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts))
+        var visible = feed.Artifacts.Where(artifact => updaterOnly ? artifact.Package == UpdatePolicy.UpdaterPackage :
+                UpdatePolicy.IsVisibleInBrowser(artifact, showUpdaterArtifacts))
             .OrderByDescending(artifact => UpdatePolicy.TryReadNumericVersion(artifact.Version, out var version) ? version : null)
             .ToArray();
         ListViewItem? retainedSelection = null;
@@ -835,7 +860,7 @@ internal sealed class PackageBrowser : Form
                     if (transfer == cancellation && !IsDisposed)
                         status.Set(message);
                 });
-                await UpdaterSelfInstall.StartManualAsync(artifact, transport, requestingSuite, feed.Title, applicationScope, anchor,
+                await UpdaterSelfInstall.StartManualAsync(artifact, transport, requestingSuite, updaterOnly ? null : feed.Title, applicationScope, anchor,
                     cancellation.Token, progress);
                 updaterHandoffAccepted = true;
                 closeAfterTransfer = true;

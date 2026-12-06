@@ -310,7 +310,7 @@ internal static class WindowsSettings
 
     internal static Uri ReadMaintainerEndpoint()
     {
-        using var state = OpenProductState(new(SuiteIdentity.Dlugosz, "shared-updater"));
+        using var state = OpenProductState(SuiteIdentity.Maintainer);
         using var updater = OpenUpdaterKey(InstallScope.User);
         return ReadEndpoint(ReadText(updater, "URLOverride"));
     }

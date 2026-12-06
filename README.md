@@ -41,6 +41,8 @@ A participating application such as Theater Clock can offer a signed scoped inst
 
 Select the small **ⓘ** at the top right to show the running Updater Client version and its published packages. Select the version text to hide that section again. If a newer eligible build is offered while the section is hidden, **Updater Client update available** opens it and selects that build. Updater self-update prefers `development` and considers `release` when Development has no eligible upgrade. A newer compatible scoped Setup is recommended and offers **Install…**. The Updater verifies Setup, closes so it can be replaced, and reopens the manual check when Setup finishes. You can also download Setup, close the Updater, and run it yourself.
 
+Updater Client offers come from the maintainer's separate `dlugosz/shared-updater` catalog. A manual check for an unsupported publisher explains that the application check failed and opens the Updater Client section so you can look for a compatible Updater release.
+
 A due automatic check handles an eligible Updater upgrade first, then checks the same application again. Automatic self-update requires a build with a pinned Setup signer and a catalog entry marked `scoped-updater-setup`. For an all-users upgrade, Setup waits for you to choose **Install** before requesting administrator approval.
 
 ## Review a Launcher update

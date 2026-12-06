@@ -29,7 +29,7 @@ internal static class Program
             return UpdaterSelfInstall.RunWorker(args);
         bool valid = TryReadArguments(args, out var invocation);
         var (identity, manual, scope, anchor, resuming, recovery, reviewCommand) = invocation;
-        if (valid && !identity.IsSupported)
+        if (valid && !identity.IsSupported && !manual)
             return UnsupportedPublisher;
         if (valid && reviewCommand == LauncherReviewCommand.Status && scope is { } statusScope)
             return ReadReviewStatus(statusScope);
@@ -47,6 +47,24 @@ internal static class Program
                 dialog.ShowDialog();
             }
             return 2;
+        }
+        if (!identity.IsSupported || identity == SuiteIdentity.Maintainer)
+        {
+            if (resuming)
+                UpdaterSelfInstall.CleanAfterResume();
+            using var transport = createTransport();
+            var maintainer = ReadMaintainerCatalog(transport);
+            if (manual)
+            {
+                string message = identity.IsSupported
+                    ? "Shared Updater Client updates"
+                    : $"Couldn’t check updates for {identity.Suite}. A newer Updater Client may be required.";
+                if (!maintainer.Available)
+                    message += " The Updater Client catalog is unavailable.";
+                PackageBrowser.ShowMaintainer(identity, maintainer.Feed, transport, message, anchor, scope,
+                    resuming ? UpdaterSelfInstall.ReadResumeNotice() : null);
+            }
+            return !identity.IsSupported ? UnsupportedPublisher : maintainer.Available ? 0 : 1;
         }
         if (!resuming && UpdaterSelfInstall.IsInstallationUpdating())
             return 0;
@@ -77,6 +95,9 @@ internal static class Program
             return ReportSettingsFailure(manual, identity.Suite);
         }
     }
+
+    private static MaintainerCatalog ReadMaintainerCatalog(UpdateTransport transport) =>
+        MaintainerCatalog.CheckAsync(transport, WindowsSettings.ReadMaintainerEndpoint).GetAwaiter().GetResult();
 
     private static Form CreateUsageDialog()
     {
@@ -319,6 +340,8 @@ internal static class Program
             }
         }
 
+        var maintainer = ReadMaintainerCatalog(transport);
+        feed = maintainer.MergeInto(feed);
         if (manual)
         {
             var knownTracks = UpdatePolicy.RememberTracks(feed, settings.Registration, settings.KnownTracks);
@@ -327,7 +350,7 @@ internal static class Program
         }
         else
         {
-            if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion,
+            if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(maintainer.Feed, UpdatePolicy.RunningUpdaterVersion,
                     UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, identity, feed.Title, scope))
                 return new(0, UpdaterHandoffAccepted: true);
             WindowsSettings.RecordAutomaticSuccess(identity, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));

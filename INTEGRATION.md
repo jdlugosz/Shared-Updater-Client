@@ -108,6 +108,12 @@ or unreadable state. Use the registration and, for Launcher, the verified
 receipt to establish what was installed. The worker and resume switches are
 internal to self-update.
 
+An unsupported automatic request returns `4` quietly. An unsupported manual
+request opens the Updater Client section with a check failure for the requested
+suite. The Client uses its own catalog and the anonymous UUID for this check.
+The section can display and install approved Updater Client packages, including
+when the original application uses a separate feed origin.
+
 ### Reuse the Win32 caller
 
 The `jmd.updater` module in [JMDlib.Cpp](../JMDlib.Cpp/README.md#jmdupdater)

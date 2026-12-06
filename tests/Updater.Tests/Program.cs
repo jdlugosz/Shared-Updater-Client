@@ -53,6 +53,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Publisher settings migrate once and preserve scope and mirror precedence", () => RunSync(PublisherSettingsTests.VerifyMigration)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
+    ("Maintainer catalog is isolated from application offers", CheckMaintainerCatalogAsync),
     ("Feed checks report communication failures and can recover", RetryFeedAsync),
     ("Installation IDs preserve tagged and externally assigned UUIDs", CheckInstallationIdsAsync),
     ("The machine installation ID takes precedence over the user ID", () => RunSync(CheckInstallationIdPrecedence)),
@@ -1031,6 +1032,51 @@ static async Task CheckTransportAsync()
     var error = await ThrowsAsync<UpdateException>(() =>
         transport.CheckAsync(endpoint, Guid.Empty, SuiteIdentity.Launcher, CancellationToken.None));
     Require(error.RetryAfter == retryAt, "Server retry deadline survives the check.");
+}
+
+static async Task CheckMaintainerCatalogAsync()
+{
+    var endpoint = new Uri("https://maintainer.example.invalid:8443/");
+    var product = Parse(FeedFixture());
+    var document = System.Xml.Linq.XDocument.Parse(FeedFixture());
+    System.Xml.Linq.XNamespace fields = "https://dlugosz.enterprises/ns/updater/1";
+    System.Xml.Linq.XNamespace atom = "http://www.w3.org/2005/Atom";
+    document.Root!.Element(fields + "suite")!.Value = "shared-updater";
+    var entry = document.Root.Element(atom + "entry")!;
+    entry.Element(fields + "package")!.Value = "shared-updater";
+    entry.Element(fields + "version")!.Value = "9.0.0";
+    string withOffer = document.ToString();
+    entry.Remove();
+    string emptyFeed = document.ToString();
+
+    var calls = 0;
+    using var transport = new UpdateTransport(new FakeHttpHandler((request, _) =>
+    {
+        Require(request.RequestUri?.AbsoluteUri ==
+            "https://maintainer.example.invalid:8443/updchk/00000000-0000-0000-0000-000000000000/dlugosz/shared-updater",
+            "Use the maintainer origin and its anonymous route, independent of the requesting product.");
+        return ++calls switch
+        {
+            1 => Response(new StringContent(withOffer, Encoding.UTF8, "application/atom+xml")),
+            2 => Response(new StringContent(emptyFeed, Encoding.UTF8, "application/atom+xml")),
+            3 => Response(new StringContent(FeedFixture(), Encoding.UTF8, "application/atom+xml")),
+            _ => throw new HttpRequestException("offline")
+        };
+    }));
+    var offered = await MaintainerCatalog.CheckAsync(transport, () => endpoint);
+    Require(offered.Available && offered.Feed.Artifacts.Single().Version == "9.0.0", "Read the eligible maintainer feed.");
+    var oldOffer = offered.Feed.Artifacts[0] with { Version = "1.0.0" };
+    var combined = offered.MergeInto(product with { Artifacts = [.. product.Artifacts, oldOffer] });
+    Require(combined.Suite == product.Suite && combined.Artifacts.Count == product.Artifacts.Count + 1 &&
+        combined.Artifacts.Last().Version == "9.0.0", "Product-provided Updater offers are replaced by the maintainer catalog.");
+    var empty = await MaintainerCatalog.CheckAsync(transport, () => endpoint);
+    Require(empty.Available && empty.Feed.Artifacts.Count == 0, "A current service with an empty feed is valid.");
+    var wrongSuite = await MaintainerCatalog.CheckAsync(transport, () => endpoint);
+    var offline = await MaintainerCatalog.CheckAsync(transport, () => endpoint);
+    var invalidSettings = await MaintainerCatalog.CheckAsync(transport, () => throw new InvalidDataException());
+    Require(!wrongSuite.Available && !offline.Available && !invalidSettings.Available &&
+        offline.MergeInto(product).Artifacts.SequenceEqual(product.Artifacts),
+        "Invalid or unavailable maintainer feeds do not change the product result.");
 }
 
 static async Task CheckInstallationIdsAsync()
