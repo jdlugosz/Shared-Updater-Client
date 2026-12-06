@@ -221,7 +221,7 @@ internal sealed class PackageBrowser : Form
         {
             Shown += (_, _) =>
             {
-                SelectPackage(initial);
+                SelectPackage(initial, revealUpdater: showUpdaterArtifacts && revertTarget is null);
                 packages.Focus();
             };
         }
@@ -337,7 +337,7 @@ internal sealed class PackageBrowser : Form
             UpdateVersionButton();
             QueueHeaderFit();
             if (RefreshPackages(preferred) is { } selected)
-                SelectPackage(selected);
+                SelectPackage(selected, revealUpdater: show);
             if (preferred is not null)
                 packages.Focus();
             UpdateButtons();
@@ -560,11 +560,30 @@ internal sealed class PackageBrowser : Form
                 pointer.Y + packages.LogicalToDeviceUnits(20), RowTipDuration);
     }
 
-    private static void SelectPackage(ListViewItem item)
+    private void SelectPackage(ListViewItem item, bool revealUpdater = false)
     {
+        ListViewItem? updater = null;
+        if (revealUpdater)
+        {
+            var choices = packages.Items.Cast<ListViewItem>()
+                .Where(row => ((Artifact)row.Tag!).Package == UpdatePolicy.UpdaterPackage).ToArray();
+            updater = choices.FirstOrDefault(row => ((Artifact)row.Tag!).Id == updaterUpgrade?.Id) ??
+                choices.FirstOrDefault(row => row.ImageIndex == (int)RowMarker.Installed) ?? choices.FirstOrDefault();
+        }
+
+        item = updater ?? item;
         item.Selected = true;
         item.Focused = true;
         item.EnsureVisible();
+        if (updater?.Group is { } group)
+        {
+            // Wait for the options above the list to finish relayout before scrolling.
+            packages.BeginInvoke(() =>
+            {
+                if (showUpdaterArtifacts && updater.ListView == packages)
+                    ListViewGroupScroll.AlignHeader(packages, group);
+            });
+        }
     }
 
     private ListViewItem? MarkUpdateChoices()
