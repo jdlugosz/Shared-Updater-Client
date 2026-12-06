@@ -123,13 +123,15 @@ handling. Integrate `files` and `updater` with `jmd_use_modules`, define an
 path and the About HWND. For the automatic timer, call
 `jmd::find_automatic_updater` and then `jmd::start_automatic_update_check` for a
 nonempty discovery result. Automatic discovery requires an ordinary, non-elevated
-installed copy in a conventional Długosz directory and Updater 1.0.2 or later.
+installed copy and Updater 1.0.29 or later. `install_vendor` defaults to the
+physical `Długosz` product directory and can be set independently of `publisher`.
 The module checks the registered helper path against the expected location and
 requires ordinary publisher and updater directories and executable.
 
 ```cpp
 constexpr jmd::UpdaterProduct updater{
     .install_directory = L"My App",
+    .publisher = L"Dlugosz",
     .suite = L"my-app",
     .display_name = L"My App",
     .portable_page = portable_download_url,
@@ -138,16 +140,20 @@ constexpr jmd::UpdaterProduct updater{
 };
 
 // In the About dialog's Check now handler:
-jmd::check_for_updates(updater, app_executable, is_portable, about_window);
+return jmd::update_request_handled(jmd::check_for_updates(updater, app_executable, is_portable, about_window));
 
 // From the startup and timer callback:
 if (!is_portable) {
-    auto helper = jmd::find_automatic_updater(app_executable, updater.install_directory);
+    auto helper = jmd::find_automatic_updater(app_executable, updater);
     if (!helper.executable.empty()) {
-        jmd::start_automatic_update_check(helper, updater.suite);
+        (void)jmd::start_automatic_update_check(helper, updater);
     }
 }
 ```
+
+For an application that handles the Client exit code, retain the `UpdaterResult`
+and poll `wait_for` from the UI loop. The result owns the Client's process handle
+when launch succeeds. `get()` yields the exit code after the handle signals.
 
 Configure an HTTPS download page for portable copies and an information page for
 installed copies that need the helper. Portable copies use their browser link.
