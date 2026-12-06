@@ -37,9 +37,10 @@ internal static class Program
         if (!valid)
         {
             if (!resuming)
-                MessageBox.Show("Usage: Updater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]\n" +
-                    "       Updater.exe launcher --recovery [--scope user|machine]",
-                    UpdaterWindowTitle.Default);
+            {
+                using var dialog = CreateUsageDialog();
+                dialog.ShowDialog();
+            }
             return 2;
         }
         if (!resuming && UpdaterSelfInstall.IsInstallationUpdating())
@@ -70,6 +71,53 @@ internal static class Program
         {
             return ReportSettingsFailure(manual, suite);
         }
+    }
+
+    private static Form CreateUsageDialog()
+    {
+        var dialog = new Form
+        {
+            Text = UpdaterWindowTitle.Default,
+            AutoScaleDimensions = new SizeF(96, 96),
+            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false
+        };
+        var commands = new Label
+        {
+            Text = "Usage\n\nUpdater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]\n" +
+                "Updater.exe launcher --recovery [--scope user|machine]",
+            AutoSize = true,
+            UseMnemonic = false,
+            Margin = new Padding(0, 0, 0, 16)
+        };
+        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
+        var layout = new TableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            Dock = DockStyle.Fill,
+            Padding = new Padding(16)
+        };
+        layout.Controls.Add(commands, 0, 0);
+        layout.Controls.Add(ok, 0, 1);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = ok;
+        dialog.CancelButton = ok;
+        dialog.Load += (_, _) =>
+        {
+            int widthLimit = Math.Max(1, Screen.FromControl(dialog).WorkingArea.Width - dialog.LogicalToDeviceUnits(64));
+            commands.MinimumSize = new Size(Math.Min(dialog.LogicalToDeviceUnits(560), widthLimit), 0);
+            commands.MaximumSize = new Size(widthLimit, 0);
+        };
+        return dialog;
     }
 
     // Native callers use this read-only probe to label the About button.
