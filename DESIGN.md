@@ -45,7 +45,7 @@ The `Track` preference is the label the user follows. The catalog assigns track 
 
 ## Server and selection contract
 
-The client sends `GET /updchk/<uuid>/<suite>` and accepts HTTP 200 with `application/atom+xml`. The 35-second check has a 512 KiB body limit. Installation IDs are opaque 128-bit values in hyphenated `8-4-4-4-12` hex form, with the Nil UUID reserved for anonymous checks. A manually assigned UUIDv8 can carry a recognizable eight-digit hex tag in its first group. The client requests the full feed using the Windows/.NET default proxy configuration. Redirects and cookies are disabled. Error dialogs omit request URLs.
+The client sends `GET /updchk/<uuid>/dlugosz/<suite>` and accepts HTTP 200 with `application/atom+xml`. The 35-second check has a 512 KiB body limit. Installation IDs are opaque 128-bit values in hyphenated `8-4-4-4-12` hex form, with the Nil UUID reserved for anonymous checks. A manually assigned UUIDv8 can carry a recognizable eight-digit hex tag in its first group. The client requests the full feed using the Windows/.NET default proxy configuration. Redirects and cookies are disabled. Error dialogs omit request URLs.
 
 Parse Atom by namespace. The server's version 1 metadata namespace is `https://dlugosz.enterprises/ns/updater/1`. Require the expected suite, catalog revision, and the artifact's package, kind, build, version, platform, information link, enclosure link, byte length, and SHA-256. Ignore optional extension elements. Reject invalid XML, duplicate artifact keys and conflicting track assignments. The entry identity is package, build, and platform. The same build can be offered for multiple platforms. Keep each artifact distinct in the browser.
 

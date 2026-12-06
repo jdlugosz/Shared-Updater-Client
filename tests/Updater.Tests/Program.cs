@@ -1015,7 +1015,7 @@ static async Task CheckTransportAsync()
     {
         Require(request.Method == HttpMethod.Get, "Feed is requested with GET.");
         Require(request.RequestUri?.AbsoluteUri ==
-            "https://updates.example.invalid/updchk/00000000-0000-0000-0000-000000000000/launcher", "Canonical nil check-in route.");
+            "https://updates.example.invalid/updchk/00000000-0000-0000-0000-000000000000/dlugosz/launcher", "Canonical nil check-in route.");
         Require(request.Headers.CacheControl is { NoCache: true, NoStore: true }, "Check-in bypasses caches.");
         Require(request.Headers.Accept.Single().MediaType == "application/atom+xml", "Atom is requested.");
         if (++calls == 1)
@@ -1048,7 +1048,7 @@ static async Task CheckInstallationIdsAsync()
 
     using var transport = new UpdateTransport(new FakeHttpHandler((request, _) =>
     {
-        Require(request.RequestUri?.AbsolutePath == $"/updchk/{tagged}/launcher", "Send the entire UUIDv8 in the check-in route.");
+        Require(request.RequestUri?.AbsolutePath == $"/updchk/{tagged}/dlugosz/launcher", "Send the entire UUIDv8 in the check-in route.");
         return Response(new StringContent(FeedFixture(), Encoding.UTF8, "application/atom+xml"));
     }));
     await transport.CheckAsync(new Uri("https://updates.example.invalid"), taggedId, "launcher", CancellationToken.None);

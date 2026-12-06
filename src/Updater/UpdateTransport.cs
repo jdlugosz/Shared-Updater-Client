@@ -14,6 +14,7 @@ internal sealed class UpdateException(string message, DateTimeOffset? retryAfter
 
 internal sealed class UpdateTransport : IDisposable
 {
+    private const string Publisher = "dlugosz";
     private const int BufferSize = 64 * 1024;
 
     private readonly HttpClient client;
@@ -39,7 +40,7 @@ internal sealed class UpdateTransport : IDisposable
         if (!Protocol.IsHttpsUri(endpoint))
             throw new ArgumentException("An HTTPS update endpoint is required.", nameof(endpoint));
 
-        var uri = new Uri(endpoint, $"/updchk/{id:D}/{suite}");
+        var uri = new Uri(endpoint, $"/updchk/{id:D}/{Publisher}/{suite}");
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/atom+xml"));
         request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
