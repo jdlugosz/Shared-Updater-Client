@@ -111,19 +111,19 @@ static void CheckUpdaterSetupCommand()
     const string nameVariable = "DLUGOSZ_UPDATER_SOURCE_NAME";
     const string executableVariable = "DLUGOSZ_UPDATER_SOURCE_EXE";
     const string launcherExecutable = @"C:\Program Files\Długosz\Launcher\Launcher.exe";
-    var origin = new UpdaterSelfInstall.SetupOrigin(UpdaterSelfInstall.SetupOriginName("launcher", "Feed title"), launcherExecutable);
+    var origin = new UpdaterSelfInstall.SetupOrigin(UpdaterSelfInstall.SetupOriginName(SuiteIdentity.Launcher, "Feed title"), launcherExecutable);
     var branded = UpdaterSelfInstall.SetupCommand(setup, InstallScope.Machine, manual: true, origin);
     Require(branded.ArgumentList.SequenceEqual(["/norestart", "UpdaterUpgradeScope=PerMachine"]) &&
         branded.Environment[nameVariable] == "Długosz Launcher" && branded.Environment[executableVariable] == launcherExecutable,
         "Origin branding is passed separately and cannot alter Setup's arguments.");
     Require(manualUser.Environment[nameVariable] is null && manualUser.Environment[executableVariable] is null,
         "The child process cannot inherit stale branding with no origin.");
-    Require(UpdaterSelfInstall.SetupOriginName("theater-clock", " Theater Clock ") == "Theater Clock" &&
-        UpdaterSelfInstall.SetupOriginName("theater-clock", "theater-clock") is null &&
-        UpdaterSelfInstall.SetupOriginName("theater-clock", "[WixBundleName]") is null &&
-        UpdaterSelfInstall.SetupOriginName("theater-clock", "Theater\u202e Clock") is null &&
-        UpdaterSelfInstall.SetupOriginName("theater-clock", "Theater\nClock") is null &&
-        UpdaterSelfInstall.SetupOriginName("theater-clock", new string('A', 81)) is null,
+    Require(UpdaterSelfInstall.SetupOriginName(new(SuiteIdentity.Dlugosz, "theater-clock"), " Theater Clock ") == "Theater Clock" &&
+        UpdaterSelfInstall.SetupOriginName(new(SuiteIdentity.Dlugosz, "theater-clock"), "theater-clock") is null &&
+        UpdaterSelfInstall.SetupOriginName(new(SuiteIdentity.Dlugosz, "theater-clock"), "[WixBundleName]") is null &&
+        UpdaterSelfInstall.SetupOriginName(new(SuiteIdentity.Dlugosz, "theater-clock"), "Theater\u202e Clock") is null &&
+        UpdaterSelfInstall.SetupOriginName(new(SuiteIdentity.Dlugosz, "theater-clock"), "Theater\nClock") is null &&
+        UpdaterSelfInstall.SetupOriginName(new(SuiteIdentity.Dlugosz, "theater-clock"), new string('A', 81)) is null,
         "Generic source names require a short plain-text title.");
 }
 
@@ -428,87 +428,87 @@ static void CollectTracks()
 
 static void CheckArguments()
 {
-    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--check", "--scope", "machine", "--anchor", "123", "456"],
-        out var suite, out var manual, out var scope, out var anchor, out var resuming) && suite == "launcher" && manual &&
-        !resuming && scope == InstallScope.Machine && anchor == new BrowserAnchor(123, 456), "Manual anchor and scope.");
-    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--scope", "user"],
-        out _, out manual, out scope, out anchor, out resuming) && !manual && !resuming && scope == InstallScope.User && anchor is null,
-        "Automatic invocation remains compatible.");
-    Require(SharedUpdater.Program.TryReadArguments([UpdaterSelfInstall.ResumeArgument, "Launcher", "--scope", "machine"],
-        out suite, out manual, out scope, out anchor, out resuming) && suite == "launcher" && !manual && resuming &&
-        scope == InstallScope.Machine && anchor is null, "The installer resumes the original automatic check and scope.");
-    Require(SharedUpdater.Program.TryReadArguments(
-        [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--scope", "machine", "--anchor", "123", "456"],
-        out suite, out manual, out scope, out anchor, out resuming) && suite == "launcher" && manual && resuming &&
-        scope == InstallScope.Machine && anchor == new BrowserAnchor(123, 456),
-        "Manual Setup reopens the original manual check with its application scope and About anchor.");
-    foreach (var args in new string[][] {
-        ["Launcher", "--anchor", "123", "456"],
-        ["Launcher", "--check", "--anchor", "123"],
-        ["Launcher", "--check", "--anchor", "0", "456"],
-        ["Launcher", "--check", "--anchor", "123", "0"],
-        ["Launcher", "--check", "--anchor", "123", "456", "--anchor", "1", "2"],
-        [UpdaterSelfInstall.ResumeArgument, "Launcher", "--check"],
-        [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--check"],
-        ["Launcher", "--scope"],
-    })
+    var anchor = new BrowserAnchor(123, 456);
+    Require(SharedUpdater.Program.TryReadArguments(["DlugoSz", "Launcher", "--check", "--scope", "machine", "--anchor", "123", "456"],
+        out var request) && request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, true, InstallScope.Machine, anchor, false),
+        "Manual anchor and scope.");
+    Require(SharedUpdater.Program.TryReadArguments(["dlugosz", "Launcher", "--scope", "user"], out request) &&
+        request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, false, InstallScope.User, null, false),
+        "Automatic invocation keeps the suite and scope.");
+    foreach (bool manual in new[] { false, true })
     {
-        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _), "Invalid invocation arguments.");
+        var about = manual ? (BrowserAnchor?)anchor : null;
+        var sam = new SuiteIdentity("sam", "launcher");
+        string[] resume = UpdaterSelfInstall.ResumeArguments(sam, InstallScope.Machine, manual, about);
+        Require(resume[1..3].SequenceEqual(new[] { "sam", "launcher" }) &&
+            SharedUpdater.Program.TryReadArguments(resume, out request) &&
+            request == new SharedUpdater.Program.Invocation(sam, manual, InstallScope.Machine, about, true),
+            "A Setup resume retains the original publisher, suite, scope and anchor.");
     }
+    Require(SharedUpdater.Program.TryReadArguments(
+        [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--scope", "machine", "--anchor", "123", "456"], out request) &&
+        request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, true, InstallScope.Machine, anchor, true),
+        "A detached Phase 1 worker can resume the original manual check.");
+    Require(SharedUpdater.Program.Run(["Sam", "launcher"], () => throw new InvalidOperationException("Unexpected transport")) ==
+        SharedUpdater.Program.UnsupportedPublisher, "A valid unknown publisher has its own process exit code.");
+
+    foreach (var args in new string[][] {
+        ["Launcher"], ["Launcher", "--check"], ["Długosz", "launcher"], ["1sam", "launcher"],
+        ["dlugosz", "Launcher", "--anchor", "123", "456"],
+        ["dlugosz", "Launcher", "--check", "--anchor", "123"],
+        ["dlugosz", "Launcher", "--check", "--anchor", "0", "456"],
+        ["dlugosz", "Launcher", "--check", "--anchor", "123", "0"],
+        ["dlugosz", "Launcher", "--check", "--anchor", "123", "456", "--anchor", "1", "2"],
+        [UpdaterSelfInstall.ResumeArgument, "dlugosz", "Launcher", "--check"],
+        [UpdaterSelfInstall.ResumeManualArgument, "dlugosz", "Launcher", "--check"],
+        ["dlugosz", "Launcher", "--scope"],
+    })
+        Require(!SharedUpdater.Program.TryReadArguments(args, out _), "Invalid invocation arguments.");
 }
 
 static void CheckRecoveryArguments()
 {
-    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--recovery"],
-        out var suite, out var manual, out var scope, out var anchor, out var resuming, out var recovery) &&
-        suite == "launcher" && recovery && !manual && !resuming && scope is null && anchor is null,
-        "An unscoped recovery command leaves both installation scopes available.");
-    Require(SharedUpdater.Program.TryReadArguments(["launcher", "--scope", "machine", "--recovery"],
-        out _, out manual, out scope, out anchor, out resuming, out recovery) &&
-        recovery && !manual && !resuming && scope == InstallScope.Machine && anchor is null,
-        "An explicit recovery scope selects the machine installation.");
-    Require(!SharedUpdater.Program.TryReadArguments(["Launcher", "--recovery"], out _, out _, out _, out _, out _),
-        "Callers using the original argument overload cannot mistake recovery for a normal check.");
+    Require(SharedUpdater.Program.TryReadArguments(["dlugosz", "Launcher", "--recovery"], out var request) &&
+        request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, false, null, null, false, Recovery: true),
+        "Unscoped recovery leaves both installation scopes available.");
+    Require(SharedUpdater.Program.TryReadArguments(["dlugosz", "launcher", "--scope", "machine", "--recovery"], out request) &&
+        request is { Recovery: true, Scope: InstallScope.Machine }, "Explicit recovery scope selects the machine installation.");
 
-    foreach (var args in new string[][]
-    {
-        ["windowrecall", "--recovery"],
-        ["Launcher", "--recovery", "--recovery"],
-        ["Launcher", "--recovery", "--scope"],
-        ["Launcher", "--recovery", "--check"],
-        ["Launcher", "--check", "--recovery"],
-        ["Launcher", "--recovery", "--anchor", "123", "456"],
-        [UpdaterSelfInstall.ResumeArgument, "Launcher", "--recovery"],
-        [UpdaterSelfInstall.ResumeManualArgument, "Launcher", "--recovery"]
+    foreach (var args in new string[][] {
+        ["sam", "launcher", "--recovery"],
+        ["dlugosz", "windowrecall", "--recovery"],
+        ["dlugosz", "launcher", "--recovery", "--recovery"],
+        ["dlugosz", "launcher", "--recovery", "--scope"],
+        ["dlugosz", "launcher", "--recovery", "--check"],
+        ["dlugosz", "launcher", "--check", "--recovery"],
+        ["dlugosz", "launcher", "--recovery", "--anchor", "123", "456"],
+        [UpdaterSelfInstall.ResumeArgument, "dlugosz", "launcher", "--recovery"],
+        [UpdaterSelfInstall.ResumeManualArgument, "dlugosz", "launcher", "--recovery"]
     })
-        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _, out _),
-            "Recovery must be a separate Launcher invocation.");
+        Require(!SharedUpdater.Program.TryReadArguments(args, out _), "Recovery must be a separate Launcher invocation.");
 }
 
 static void CheckReviewArguments()
 {
-    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--review-status", "--scope", "machine"],
-        out var suite, out var manual, out var scope, out var anchor, out var resuming, out var recovery, out var command) &&
-        suite == "launcher" && !manual && !resuming && !recovery && scope == InstallScope.Machine && anchor is null &&
-        command == SharedUpdater.Program.LauncherReviewCommand.Status, "Review status is a separate, scoped Launcher invocation.");
-    Require(SharedUpdater.Program.TryReadArguments(["launcher", "--scope", "user", "--review-reminder"],
-        out _, out manual, out scope, out anchor, out resuming, out recovery, out command) && !manual && !resuming &&
-        !recovery && scope == InstallScope.User && anchor is null && command == SharedUpdater.Program.LauncherReviewCommand.Reminder,
+    Require(SharedUpdater.Program.TryReadArguments(["dlugosz", "Launcher", "--review-status", "--scope", "machine"], out var request) &&
+        request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, false, InstallScope.Machine, null, false,
+            Review: SharedUpdater.Program.LauncherReviewCommand.Status), "Review status is a separate scoped Launcher invocation.");
+    Require(SharedUpdater.Program.TryReadArguments(["dlugosz", "launcher", "--scope", "user", "--review-reminder"], out request) &&
+        request is { Scope: InstallScope.User, Review: SharedUpdater.Program.LauncherReviewCommand.Reminder },
         "A reminder can target the per-user installation.");
 
-    foreach (var args in new string[][]
-    {
-        ["windowrecall", "--review-status", "--scope", "machine"],
-        ["launcher", "--review-status"],
-        ["launcher", "--review-reminder", "--scope", "invalid"],
-        ["launcher", "--review-status", "--scope", "user", "--anchor", "123", "456"],
-        ["launcher", "--review-reminder", "--scope", "user", "--check"],
-        ["launcher", "--review-status", "--review-reminder", "--scope", "user"],
-        ["launcher", "--recovery", "--review-status", "--scope", "user"],
-        [UpdaterSelfInstall.ResumeArgument, "launcher", "--review-reminder", "--scope", "user"]
+    foreach (var args in new string[][] {
+        ["sam", "launcher", "--review-status", "--scope", "machine"],
+        ["dlugosz", "windowrecall", "--review-status", "--scope", "machine"],
+        ["dlugosz", "launcher", "--review-status"],
+        ["dlugosz", "launcher", "--review-reminder", "--scope", "invalid"],
+        ["dlugosz", "launcher", "--review-status", "--scope", "user", "--anchor", "123", "456"],
+        ["dlugosz", "launcher", "--review-reminder", "--scope", "user", "--check"],
+        ["dlugosz", "launcher", "--review-status", "--review-reminder", "--scope", "user"],
+        ["dlugosz", "launcher", "--recovery", "--review-status", "--scope", "user"],
+        [UpdaterSelfInstall.ResumeArgument, "dlugosz", "launcher", "--review-reminder", "--scope", "user"]
     })
-        Require(!SharedUpdater.Program.TryReadArguments(args, out _, out _, out _, out _, out _, out _, out _),
-            "Review status and reminder cannot be mixed with other invocation modes.");
+        Require(!SharedUpdater.Program.TryReadArguments(args, out _), "Review commands require a scope and their own mode.");
 }
 
 static void CheckRecoveryRegistration()
@@ -1025,10 +1025,10 @@ static async Task CheckTransportAsync()
         return busy;
     }));
 
-    var feed = await transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None);
+    var feed = await transport.CheckAsync(endpoint, Guid.Empty, SuiteIdentity.Launcher, CancellationToken.None);
     Require(feed.Artifacts.Count == 1, "Transport parsed the fixture.");
     var error = await ThrowsAsync<UpdateException>(() =>
-        transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None));
+        transport.CheckAsync(endpoint, Guid.Empty, SuiteIdentity.Launcher, CancellationToken.None));
     Require(error.RetryAfter == retryAt, "Server retry deadline survives the check.");
 }
 
@@ -1051,7 +1051,7 @@ static async Task CheckInstallationIdsAsync()
         Require(request.RequestUri?.AbsolutePath == $"/updchk/{tagged}/dlugosz/launcher", "Send the entire UUIDv8 in the check-in route.");
         return Response(new StringContent(FeedFixture(), Encoding.UTF8, "application/atom+xml"));
     }));
-    await transport.CheckAsync(new Uri("https://updates.example.invalid"), taggedId, "launcher", CancellationToken.None);
+    await transport.CheckAsync(new Uri("https://updates.example.invalid"), taggedId, SuiteIdentity.Launcher, CancellationToken.None);
 }
 
 static async Task RetryFeedAsync()
@@ -1066,14 +1066,14 @@ static async Task RetryFeedAsync()
     }));
 
     var connection = await ThrowsAsync<UpdateException>(() =>
-        transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None));
+        transport.CheckAsync(endpoint, Guid.Empty, SuiteIdentity.Launcher, CancellationToken.None));
     Require(connection.Message == "Could not connect to the update server.", "Report a connection failure.");
 
     var invalidFeed = await ThrowsAsync<UpdateException>(() =>
-        transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None));
+        transport.CheckAsync(endpoint, Guid.Empty, SuiteIdentity.Launcher, CancellationToken.None));
     Require(invalidFeed.Message == "The update server returned an invalid feed.", "Report invalid Atom separately.");
 
-    var feed = await transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None);
+    var feed = await transport.CheckAsync(endpoint, Guid.Empty, SuiteIdentity.Launcher, CancellationToken.None);
     Require(feed.Suite == "launcher" && feed.Artifacts.Count == 1, "A successful retry loads the feed.");
 }
 
@@ -1119,7 +1119,7 @@ static async Task RejectInvalidHttpAsync()
     })
     {
         using var transport = new UpdateTransport(new FakeHttpHandler((_, _) => Response(content)));
-        await ThrowsAsync<UpdateException>(() => transport.CheckAsync(endpoint, Guid.Empty, "launcher", CancellationToken.None));
+        await ThrowsAsync<UpdateException>(() => transport.CheckAsync(endpoint, Guid.Empty, SuiteIdentity.Launcher, CancellationToken.None));
     }
 }
 

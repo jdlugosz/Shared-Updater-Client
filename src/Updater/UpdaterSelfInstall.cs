@@ -38,11 +38,12 @@ internal static class UpdaterSelfInstall
 
     internal static bool CanStart(Artifact artifact) => EligibleTargetVersion(artifact) is not null;
 
-    internal static bool TryStart(Artifact artifact, UpdateTransport transport, AtomFeed feed, InstallScope? applicationScope)
+    internal static bool TryStart(Artifact artifact, UpdateTransport transport, SuiteIdentity requestingSuite,
+        string? requestingTitle, InstallScope? applicationScope)
     {
         try
         {
-            PrepareAndStartAsync(artifact, transport, feed, applicationScope, manual: false, anchor: null,
+            PrepareAndStartAsync(artifact, transport, requestingSuite, requestingTitle, applicationScope, manual: false, anchor: null,
                 CancellationToken.None, progress: null).GetAwaiter().GetResult();
             return true;
         }
@@ -52,9 +53,10 @@ internal static class UpdaterSelfInstall
         }
     }
 
-    internal static Task StartManualAsync(Artifact artifact, UpdateTransport transport, AtomFeed feed, InstallScope? applicationScope,
+    internal static Task StartManualAsync(Artifact artifact, UpdateTransport transport, SuiteIdentity requestingSuite,
+        string? requestingTitle, InstallScope? applicationScope,
         BrowserAnchor? anchor, CancellationToken cancellationToken, IProgress<string>? progress = null) =>
-        Task.Run(() => PrepareAndStartAsync(artifact, transport, feed, applicationScope, manual: true, anchor,
+        Task.Run(() => PrepareAndStartAsync(artifact, transport, requestingSuite, requestingTitle, applicationScope, manual: true, anchor,
             cancellationToken, progress), cancellationToken);
 
     private static Version? EligibleTargetVersion(Artifact artifact) =>
@@ -62,7 +64,8 @@ internal static class UpdaterSelfInstall
         UpdatePolicy.CanInstallUpdater(artifact, UpdatePolicy.RunningUpdaterVersion, UpdatePolicy.NativePlatform) &&
         UpdatePolicy.TryReadNumericVersion(artifact.Version, out var version) && version >= MinimumScopedSetup ? version : null;
 
-    private static async Task PrepareAndStartAsync(Artifact artifact, UpdateTransport transport, AtomFeed feed,
+    private static async Task PrepareAndStartAsync(Artifact artifact, UpdateTransport transport, SuiteIdentity requestingSuite,
+        string? requestingTitle,
         InstallScope? applicationScope, bool manual, BrowserAnchor? anchor, CancellationToken cancellationToken,
         IProgress<string>? progress)
     {
@@ -125,19 +128,10 @@ internal static class UpdaterSelfInstall
             var worker = ProcessCommand(dotnet, "exec", Path.Combine(stage, WorkerFiles[0]), WorkerArgument,
                 parent.Id.ToString(CultureInfo.InvariantCulture), parent.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture),
                 ScopeArgument(installed.Scope), runningVersion.ToString(), targetVersion.ToString(), Convert.ToHexString(artifact.Sha256),
-                artifact.Size.ToString(CultureInfo.InvariantCulture), feed.Suite, applicationScope is { } appScope ? ScopeArgument(appScope) : "-",
-                installed.Path);
-            worker.Environment[SourceNameVariable] = SetupOriginName(feed.Suite, feed.Title);
-            if (manual)
-            {
-                worker.ArgumentList.Add(ResumeManualArgument);
-                if (anchor is BrowserAnchor about)
-                {
-                    worker.ArgumentList.Add("--anchor");
-                    worker.ArgumentList.Add(unchecked((nuint)about.Window).ToString(CultureInfo.InvariantCulture));
-                    worker.ArgumentList.Add(about.ProcessId.ToString(CultureInfo.InvariantCulture));
-                }
-            }
+                artifact.Size.ToString(CultureInfo.InvariantCulture), installed.Path);
+            foreach (string argument in ResumeArguments(requestingSuite, applicationScope, manual, anchor))
+                worker.ArgumentList.Add(argument);
+            worker.Environment[SourceNameVariable] = SetupOriginName(requestingSuite, requestingTitle);
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, WorkerEvent(stage, "Ready"));
             using var accepted = new EventWaitHandle(false, EventResetMode.ManualReset, WorkerEvent(stage, "Accepted"));
             cancellationToken.ThrowIfCancellationRequested();
@@ -173,32 +167,34 @@ internal static class UpdaterSelfInstall
         }
     }
 
+    internal static string[] ResumeArguments(SuiteIdentity identity, InstallScope? scope, bool manual, BrowserAnchor? anchor)
+    {
+        List<string> arguments = [manual ? ResumeManualArgument : ResumeArgument, identity.Publisher, identity.Suite];
+        if (scope is { } selected)
+            arguments.AddRange(["--scope", ScopeArgument(selected)]);
+        if (manual && anchor is BrowserAnchor about)
+            arguments.AddRange(["--anchor", unchecked((nuint)about.Window).ToString(CultureInfo.InvariantCulture),
+                about.ProcessId.ToString(CultureInfo.InvariantCulture)]);
+        return [.. arguments];
+    }
+
     internal static int RunWorker(string[] args)
     {
         string stage = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-        if (args.Length is not (11 or 12 or 15) ||
+        if (args.Length < 12 ||
             !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out int parentId) || parentId <= 0 ||
             !long.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out long parentStart) || parentStart <= 0 ||
             ParseScope(args[3]) is not { } scope ||
             !UpdatePolicy.TryReadNumericVersion(args[4], out var previous) ||
             !UpdatePolicy.TryReadNumericVersion(args[5], out var target) || target <= previous || target < MinimumScopedSetup ||
             !long.TryParse(args[7], NumberStyles.None, CultureInfo.InvariantCulture, out long size) || size is <= 0 or > MaximumSetupBytes ||
-            !Protocol.IsIdentifier(args[8], suite: true) || (args[9] != "-" && ParseScope(args[9]) is null) ||
-            !Path.IsPathFullyQualified(args[10]) ||
-            (args.Length > 11 && args[11] != ResumeManualArgument) ||
-            (args.Length == 15 && args[12] != "--anchor"))
+            !Path.IsPathFullyQualified(args[8]) ||
+            !Program.TryReadArguments(args[9..], out var invocation) || !invocation.Resuming)
             return 2;
 
-        bool manual = args.Length > 11;
-        var resumeArguments = new List<string> { manual ? ResumeManualArgument : ResumeArgument, args[8] };
-        if (args[9] != "-")
-            resumeArguments.AddRange(["--scope", args[9]]);
-        if (args.Length == 15)
-            resumeArguments.AddRange(args[12..]);
-        if (!Program.TryReadArguments([.. resumeArguments], out _, out _, out _, out var anchor, out _))
-            return 2;
-
-        string originalPath = args[10];
+        var (requestingSuite, manual, applicationScope, anchor, _, _, _) = invocation;
+        var resumeArguments = ResumeArguments(requestingSuite, applicationScope, manual, anchor);
+        string originalPath = args[8];
         bool privateStage = false;
         bool accepted = false;
         try
@@ -226,7 +222,7 @@ internal static class UpdaterSelfInstall
                 try
                 {
                     using var lease = File.Open(Path.Combine(stage, LeaseName), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                    var origin = ReadSetupOrigin(args[8], ParseScope(args[9]));
+                    var origin = ReadSetupOrigin(requestingSuite, applicationScope);
                     result = Install(stage, installation, previous, target, size, Convert.FromHexString(args[6]), manual, anchor, origin, out detail);
                 }
                 catch (Win32Exception error) when (IsSetupCanceled(error.NativeErrorCode)) { result = SetupResult.Canceled; }
@@ -374,21 +370,21 @@ internal static class UpdaterSelfInstall
         return SetupResult.Failed;
     }
 
-    internal static string? SetupOriginName(string suite, string? title)
+    internal static string? SetupOriginName(SuiteIdentity identity, string? title)
     {
-        if (suite == "launcher")
+        if (identity.IsLauncher)
             return "Długosz Launcher";
-        return title?.Trim() is { Length: > 0 and <= 80 } name && name != suite &&
+        return title?.Trim() is { Length: > 0 and <= 80 } name && name != identity.Suite &&
             !name.Any(character => character is '[' or ']' || char.GetUnicodeCategory(character) is
                 UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
             ? name : null;
     }
 
-    private static SetupOrigin ReadSetupOrigin(string suite, InstallScope? scope)
+    private static SetupOrigin ReadSetupOrigin(SuiteIdentity identity, InstallScope? scope)
     {
-        string? name = SetupOriginName(suite, Environment.GetEnvironmentVariable(SourceNameVariable));
+        string? name = SetupOriginName(identity, Environment.GetEnvironmentVariable(SourceNameVariable));
         string? executable = null;
-        if (suite == "launcher")
+        if (identity.IsLauncher)
         {
             try
             {

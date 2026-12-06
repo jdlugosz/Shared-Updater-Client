@@ -12,6 +12,9 @@ internal static class Program
 {
     internal enum UpdatePresentation { None, PackageList, ProductSetup }
     internal enum LauncherReviewCommand { None, Status, Reminder }
+    internal const int UnsupportedPublisher = 4;
+    internal readonly record struct Invocation(SuiteIdentity Identity, bool Manual, InstallScope? Scope,
+        BrowserAnchor? Anchor, bool Resuming, bool Recovery = false, LauncherReviewCommand Review = LauncherReviewCommand.None);
     internal readonly record struct CheckResult(int ExitCode, bool UpdaterHandoffAccepted = false,
         LauncherUpdateReceipt? SetupReview = null, bool AutomaticSetup = false, bool ReviewKept = false,
         LauncherStartupPlan? StartupPlan = null);
@@ -24,8 +27,10 @@ internal static class Program
     {
         if (args.FirstOrDefault() == UpdaterSelfInstall.WorkerArgument)
             return UpdaterSelfInstall.RunWorker(args);
-        bool valid = TryReadArguments(args, out var suite, out var manual, out var scope, out var anchor, out var resuming,
-            out var recovery, out var reviewCommand);
+        bool valid = TryReadArguments(args, out var invocation);
+        var (identity, manual, scope, anchor, resuming, recovery, reviewCommand) = invocation;
+        if (valid && !identity.IsSupported)
+            return UnsupportedPublisher;
         if (valid && reviewCommand == LauncherReviewCommand.Status && scope is { } statusScope)
             return ReadReviewStatus(statusScope);
         if (!valid && args.Any(argument => argument is "--review-status" or "--review-reminder"))
@@ -64,12 +69,12 @@ internal static class Program
             if (resuming)
                 UpdaterSelfInstall.CleanAfterResume();
             PackageStatus? resumeNotice = resuming && manual ? UpdaterSelfInstall.ReadResumeNotice() : null;
-            return Run(suite, manual, scope, anchor, resuming, resumeNotice, createTransport,
+            return Run(identity, manual, scope, anchor, resuming, resumeNotice, createTransport,
                 reminderOnly: reviewCommand == LauncherReviewCommand.Reminder).ExitCode;
         }
         catch (Exception ex) when (IsSettingsFailure(ex))
         {
-            return ReportSettingsFailure(manual, suite);
+            return ReportSettingsFailure(manual, identity.Suite);
         }
     }
 
@@ -90,8 +95,8 @@ internal static class Program
         };
         var commands = new Label
         {
-            Text = "Usage\n\nUpdater.exe <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]\n" +
-                "Updater.exe launcher --recovery [--scope user|machine]",
+            Text = "Usage\n\nUpdater.exe <publisher> <suite> [--check [--anchor <window> <pid>]] [--scope user|machine]\n" +
+                "Updater.exe Dlugosz launcher --recovery [--scope user|machine]",
             AutoSize = true,
             UseMnemonic = false,
             Margin = new Padding(0, 0, 0, 16)
@@ -153,7 +158,7 @@ internal static class Program
     {
         try
         {
-            return Run("launcher", manual: true, target.Scope, anchor: null, resuming: false, resumeNotice: null,
+            return Run(SuiteIdentity.Launcher, manual: true, target.Scope, anchor: null, resuming: false, resumeNotice: null,
                 createTransport, recoveryTarget: target, recoveryRevert: revert);
         }
         catch (Exception error) when (IsSettingsFailure(error) || error is Win32Exception)
@@ -162,10 +167,11 @@ internal static class Program
         }
     }
 
-    private static CheckResult Run(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming,
+    private static CheckResult Run(SuiteIdentity identity, bool manual, InstallScope? scope, BrowserAnchor? anchor, bool resuming,
         PackageStatus? resumeNotice, Func<UpdateTransport> createTransport, LauncherRegisteredTarget? recoveryTarget = null, bool reminderOnly = false,
         LauncherRevertTarget? recoveryRevert = null)
     {
+        string suite = identity.Suite;
         using var session = WindowsSettings.TryAcquire(suite);
         if (session is null)
         {
@@ -183,7 +189,7 @@ internal static class Program
             return new(1);
         }
 
-        if (suite == "launcher")
+        if (identity.IsLauncher)
         {
             bool automaticReminder = !manual && !resuming && scope is { } selected &&
                 LauncherReviewState.ObserveReminder(selected, DateTimeOffset.UtcNow);
@@ -192,7 +198,7 @@ internal static class Program
             return RunLauncherReview(manual, resuming, scope, Review,
                 (browseManually, afterSetup, selectedScope) =>
                 {
-                    var result = Check(suite, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null,
+                    var result = Check(identity, browseManually, selectedScope, anchor, afterSetup, afterSetup ? resumeNotice : null,
                         createTransport, revert);
                     revert = null;
                     if (result.SetupReview is { } receipt)
@@ -220,7 +226,7 @@ internal static class Program
             }
         }
 
-        return Check(suite, manual, scope, anchor, resuming, resumeNotice, createTransport);
+        return Check(identity, manual, scope, anchor, resuming, resumeNotice, createTransport);
     }
 
     internal static CheckResult RunLauncherReview(bool manual, bool resuming, InstallScope? scope,
@@ -275,16 +281,17 @@ internal static class Program
         }
     }
 
-    private static CheckResult Check(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
+    private static CheckResult Check(SuiteIdentity identity, bool manual, InstallScope? scope, BrowserAnchor? anchor,
         bool resuming, PackageStatus? resumeNotice, Func<UpdateTransport> createTransport, LauncherRevertTarget? revert = null)
     {
-        try { return CheckCatalog(suite, manual, scope, anchor, resuming, resumeNotice, createTransport, revert); }
-        catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual, suite)); }
+        try { return CheckCatalog(identity, manual, scope, anchor, resuming, resumeNotice, createTransport, revert); }
+        catch (Exception ex) when (IsSettingsFailure(ex)) { return new(ReportSettingsFailure(manual, identity.Suite)); }
     }
 
-    private static CheckResult CheckCatalog(string suite, bool manual, InstallScope? scope, BrowserAnchor? anchor,
+    private static CheckResult CheckCatalog(SuiteIdentity identity, bool manual, InstallScope? scope, BrowserAnchor? anchor,
         bool resuming, PackageStatus? resumeNotice, Func<UpdateTransport> createTransport, LauncherRevertTarget? revert)
     {
+        string suite = identity.Suite;
         var settings = WindowsSettings.Read(suite, scope);
         if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
                 settings.AutomaticRetryAfterUtc, DateTimeOffset.UtcNow))
@@ -297,7 +304,7 @@ internal static class Program
         {
             try
             {
-                feed = transport.CheckAsync(settings.Endpoint, installationId, suite, CancellationToken.None)
+                feed = transport.CheckAsync(settings.Endpoint, installationId, identity, CancellationToken.None)
                     .GetAwaiter().GetResult();
                 break;
             }
@@ -321,7 +328,7 @@ internal static class Program
         else
         {
             if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion,
-                    UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, feed, scope))
+                    UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, identity, feed.Title, scope))
                 return new(0, UpdaterHandoffAccepted: true);
             WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         }
@@ -338,7 +345,7 @@ internal static class Program
             return OpenProductSetup(transport, upgrade!, scope, UpdaterWindowTitle.ForFeed(feed));
         if (presentation == UpdatePresentation.PackageList)
         {
-            var browser = PackageBrowser.Show(feed, transport, settings, anchor, scope,
+            var browser = PackageBrowser.Show(identity, feed, transport, settings, anchor, scope,
                 showUpdaterArtifacts: resuming && manual, resumeNotice: resumeNotice, skips: skips, revertTarget: revert);
             return new(0, browser.UpdaterHandoffAccepted, browser.SetupReview, StartupPlan: browser.StartupPlan);
         }
@@ -403,33 +410,26 @@ internal static class Program
         }) == retry;
     }
 
-    internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
-        out BrowserAnchor? anchor, out bool resuming) =>
-        TryReadArguments(args, out suite, out manual, out scope, out anchor, out resuming, out var recovery) && !recovery;
-
-    internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
-        out BrowserAnchor? anchor, out bool resuming, out bool recovery) =>
-        TryReadArguments(args, out suite, out manual, out scope, out anchor, out resuming, out recovery, out var reviewCommand) &&
-        reviewCommand == LauncherReviewCommand.None;
-
-    internal static bool TryReadArguments(string[] args, out string suite, out bool manual, out InstallScope? scope,
-        out BrowserAnchor? anchor, out bool resuming, out bool recovery, out LauncherReviewCommand reviewCommand)
+    internal static bool TryReadArguments(string[] args, out Invocation invocation)
     {
         string? mode = args.FirstOrDefault();
-        resuming = mode is UpdaterSelfInstall.ResumeArgument or UpdaterSelfInstall.ResumeManualArgument;
-        manual = mode == UpdaterSelfInstall.ResumeManualArgument;
-        recovery = false;
-        reviewCommand = LauncherReviewCommand.None;
+        bool resuming = mode is UpdaterSelfInstall.ResumeArgument or UpdaterSelfInstall.ResumeManualArgument;
+        bool manual = mode == UpdaterSelfInstall.ResumeManualArgument;
+        bool recovery = false;
+        var reviewCommand = LauncherReviewCommand.None;
+        invocation = new(default, manual, null, null, resuming);
         if (resuming)
             args = args[1..];
-        suite = args.Length == 0 ? "" : args[0].ToLowerInvariant();
-        scope = null;
-        anchor = null;
-        if (!Protocol.IsIdentifier(suite, suite: true) ||
-            args[0].Any(character => character > 127))
+        // A worker copied by the previous installed Client can still resume its original command.
+        bool legacyResume = resuming && args.Length > 0 && (args.Length == 1 || args[1].StartsWith("--", StringComparison.Ordinal));
+        int identityLength = legacyResume ? 1 : 2;
+        if (args.Length < identityLength ||
+            !SuiteIdentity.TryRead(legacyResume ? SuiteIdentity.Dlugosz : args[0], args[identityLength - 1], out var identity))
             return false;
+        InstallScope? scope = null;
+        BrowserAnchor? anchor = null;
 
-        for (var index = 1; index < args.Length; index++)
+        for (var index = identityLength; index < args.Length; index++)
         {
             if (args[index] == "--check" && !manual && !resuming && !recovery && reviewCommand == LauncherReviewCommand.None)
             {
@@ -471,9 +471,10 @@ internal static class Program
             }
         }
 
+        invocation = new(identity, manual, scope, anchor, resuming, recovery, reviewCommand);
         if (reviewCommand != LauncherReviewCommand.None)
-            return suite == "launcher" && scope is not null && anchor is null;
-        return recovery ? suite == "launcher" && anchor is null : anchor is null || manual;
+            return identity.IsLauncher && scope is not null && anchor is null;
+        return recovery ? identity.IsLauncher && anchor is null : anchor is null || manual;
     }
 
     private static void ShowError(string message, string caption) =>

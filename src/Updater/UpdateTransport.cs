@@ -14,7 +14,6 @@ internal sealed class UpdateException(string message, DateTimeOffset? retryAfter
 
 internal sealed class UpdateTransport : IDisposable
 {
-    private const string Publisher = "dlugosz";
     private const int BufferSize = 64 * 1024;
 
     private readonly HttpClient client;
@@ -33,14 +32,14 @@ internal sealed class UpdateTransport : IDisposable
         client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
-    internal async Task<AtomFeed> CheckAsync(Uri endpoint, Guid id, string suite, CancellationToken cancellationToken)
+    internal async Task<AtomFeed> CheckAsync(Uri endpoint, Guid id, SuiteIdentity identity, CancellationToken cancellationToken)
     {
-        if (!Protocol.IsIdentifier(suite, suite: true))
-            throw new ArgumentException("A canonical suite name is required.", nameof(suite));
+        if (!identity.IsSupported || !Protocol.IsIdentifier(identity.Suite, suite: true))
+            throw new ArgumentException("A supported publisher and canonical suite are required.", nameof(identity));
         if (!Protocol.IsHttpsUri(endpoint))
             throw new ArgumentException("An HTTPS update endpoint is required.", nameof(endpoint));
 
-        var uri = new Uri(endpoint, $"/updchk/{id:D}/{Publisher}/{suite}");
+        var uri = new Uri(endpoint, $"/updchk/{id:D}/{identity.Publisher}/{identity.Suite}");
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/atom+xml"));
         request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
@@ -74,7 +73,7 @@ internal sealed class UpdateTransport : IDisposable
             }
 
             content.Position = 0;
-            return AtomFeed.Parse(content, suite);
+            return AtomFeed.Parse(content, identity.Suite);
         }
         catch (InvalidDataException)
         {

@@ -73,27 +73,30 @@ internal sealed class PackageBrowser : Form
     private bool setupRunning;
     private bool showUpdaterArtifacts;
     private LauncherSkipSnapshot? skips;
+    private readonly SuiteIdentity requestingSuite;
 
     internal readonly record struct Outcome(bool UpdaterHandoffAccepted, LauncherUpdateReceipt? SetupReview, LauncherStartupPlan? StartupPlan);
 
-    internal static Outcome Show(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
+    internal static Outcome Show(SuiteIdentity requestingSuite, AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, PackageStatus? resumeNotice = null,
         LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
     {
-        using var browser = new PackageBrowser(feed, transport, settings, anchor, applicationScope, showUpdaterArtifacts, resumeNotice, skips, revertTarget);
+        using var browser = new PackageBrowser(requestingSuite, feed, transport, settings, anchor, applicationScope,
+            showUpdaterArtifacts, resumeNotice, skips, revertTarget);
         BrowserPlacement.Attach(browser, anchor);
         browser.Load += (_, _) => browser.FitTitleColumn();
         Application.Run(browser);
         return new(browser.updaterHandoffAccepted, browser.setupReview, browser.startupPlan);
     }
 
-    private PackageBrowser(AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
+    private PackageBrowser(SuiteIdentity requestingSuite, AtomFeed feed, UpdateTransport transport, SuiteSettings settings, BrowserAnchor? anchor = null,
         InstallScope? applicationScope = null, bool showUpdaterArtifacts = false, PackageStatus? resumeNotice = null,
         LauncherSkipSnapshot? skips = null, LauncherRevertTarget? revertTarget = null)
     {
         SuspendLayout();
         this.transport = transport;
         this.feed = feed;
+        this.requestingSuite = requestingSuite;
         registration = settings.Registration;
         this.applicationScope = applicationScope;
         this.anchor = anchor;
@@ -832,7 +835,7 @@ internal sealed class PackageBrowser : Form
                     if (transfer == cancellation && !IsDisposed)
                         status.Set(message);
                 });
-                await UpdaterSelfInstall.StartManualAsync(artifact, transport, feed, applicationScope, anchor,
+                await UpdaterSelfInstall.StartManualAsync(artifact, transport, requestingSuite, feed.Title, applicationScope, anchor,
                     cancellation.Token, progress);
                 updaterHandoffAccepted = true;
                 closeAfterTransfer = true;

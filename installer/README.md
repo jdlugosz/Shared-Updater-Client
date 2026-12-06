@@ -19,7 +19,7 @@ Setup is a single executable with the MSI embedded. It checks for a compatible x
 
 The standalone MSI is available for direct installation or deployment to machines that already have a compatible runtime. For a fresh install on a machine missing the runtime, it reports the missing prerequisite and directs the user to Setup.
 
-Launcher Setup owns its Start menu recovery shortcut. It invokes the shared `Updater.exe` with `launcher --recovery --scope user` or `launcher --recovery --scope machine` and uses Launcher artwork. An upgrade from Updater 1.0.16 removes the old MSI-owned Launcher shortcut through the normal Windows Installer upgrade. See the [application integration guide](../INTEGRATION.md) for the caller and Setup contracts.
+Launcher Setup owns its Start menu recovery shortcut. It invokes the shared `Updater.exe` with `Dlugosz launcher --recovery --scope user` or `Dlugosz launcher --recovery --scope machine` and uses Launcher artwork. An upgrade from Updater 1.0.16 removes the old MSI-owned Launcher shortcut through the normal Windows Installer upgrade. See the [application integration guide](../INTEGRATION.md) for the caller and Setup contracts.
 
 The installer writes `ExecutablePath` and `Version` to `Software\Długosz\Updater\Client` in the 64-bit view of the matching hive. **All users** creates a machine UUIDv4 as the unnamed `REG_SZ` value at `HKLM\Software\Długosz\Updater` when absent. **Just me** creates a per-user UUIDv4 in HKCU only if both hives lack an ID. Existing IDs, including Nil, survive repair, upgrade, and uninstall. When both IDs are present, all checks use the machine ID.
 
@@ -102,7 +102,7 @@ The catalog track does not assign a signing key. For Public Beta, build the Upda
 
 1. On a snapshot without the x64 .NET 10 Desktop Runtime, open the MSI directly and check for the runtime requirement message.
 2. Open Setup and keep Just me selected. Verify the runtime installs first, followed by the updater in the per-user directory.
-3. Run `reg query "HKCU\Software\Długosz\Updater" /ve /reg:64` and confirm the default string is present. Check that the registered executable opens with `Updater.exe Launcher --check`.
+3. Run `reg query "HKCU\Software\Długosz\Updater" /ve /reg:64` and confirm the default string is present. Check that the registered executable opens with `Updater.exe Dlugosz Launcher --check`.
 4. Uninstall from Windows Installed Apps. The updater’s directory and discovery values should be removed. The shared ID and Desktop Runtime should remain.
 5. On a fresh snapshot, choose All users and use the same registry check with HKLM.
 6. Open a newer Setup over each installed scope. Verify the first page shows the existing scope and the upgrade keeps the executable and discovery registration in that scope.

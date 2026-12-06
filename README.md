@@ -21,8 +21,8 @@ dotnet run --project tests/Updater.Tests/Updater.Tests.csproj -c Release
 Run the helper from the project directory.
 
 ```powershell
-& .\src\Updater\bin\Release\net10.0-windows\Updater.exe Launcher
-& .\src\Updater\bin\Release\net10.0-windows\Updater.exe Launcher --check
+& .\src\Updater\bin\Release\net10.0-windows\Updater.exe Dlugosz Launcher
+& .\src\Updater\bin\Release\net10.0-windows\Updater.exe Dlugosz Launcher --check
 ```
 
 The first command checks when due and can show a selected upgrade in the package list. A client built with the publisher's archive certificate can open authenticated Launcher Setup for an eligible upgrade. The second command checks immediately and opens the full package list. The green check marks the installed package, and bold identifies the automatic update choice. The **Track** picker discovers labels from the feed, including publisher-defined labels, and saves your choice for this application. With no saved choice, the client follows `release` when offered. `beta` also considers a newer `release` while the row keeps its published label.
@@ -33,7 +33,7 @@ Either command accepts `--scope user` or `--scope machine` to select the suite r
 
 The tests run offline using an Atom feed emitted by the server for its example catalog and controlled HTTP responses.
 
-The [archive Revert QA host](tests/Updater.ArchiveRevert.Qa/) is a separate Windows executable for exercising the full Launcher UI with signed test packages. It uses the normal catalog parser, verifier, Setup handoff, and recovery code with a fixture-backed HTTP handler. Build the QA host with `LauncherArchiveSigningCertificate` set to the fixture’s public certificate. Put `feed.atom`, the test ZIPs, and their detached signatures in `qa-fixture` next to the executable. The [fixture transport](tests/Updater.ArchiveRevert.Qa/QaArchiveRestoreTransport.cs) recognizes the 1.1.0.34 and 1.1.0.35 Windows x64 filenames under `https://archive-restore-qa.invalid/package/`. Run `Updater.ArchiveRevert.Qa.exe launcher --check --scope machine` in a disposable Windows VM.
+The [archive Revert QA host](tests/Updater.ArchiveRevert.Qa/) is a separate Windows executable for exercising the full Launcher UI with signed test packages. It uses the normal catalog parser, verifier, Setup handoff, and recovery code with a fixture-backed HTTP handler. Build the QA host with `LauncherArchiveSigningCertificate` set to the fixture’s public certificate. Put `feed.atom`, the test ZIPs, and their detached signatures in `qa-fixture` next to the executable. The [fixture transport](tests/Updater.ArchiveRevert.Qa/QaArchiveRestoreTransport.cs) recognizes the 1.1.0.34 and 1.1.0.35 Windows x64 filenames under `https://archive-restore-qa.invalid/package/`. Run `Updater.ArchiveRevert.Qa.exe dlugosz launcher --check --scope machine` in a disposable Windows VM.
 
 The list groups the application, Updater Client, and related downloads. The Status column identifies installed and older versions, recommended updates, and related files downloaded before. Related downloads can be saved again. After a verified save the client records the artifact ID, SHA-256, and save details in the current user's `%LOCALAPPDATA%\Długosz\Updater\Downloads.jsonl`.
 
@@ -46,7 +46,7 @@ A due automatic check handles an eligible Updater upgrade first, then checks the
 ## Review a Launcher update
 
 ```powershell
-& .\src\Updater\bin\Release\net10.0-windows\Updater.exe launcher --recovery
+& .\src\Updater\bin\Release\net10.0-windows\Updater.exe Dlugosz launcher --recovery
 ```
 
 Open **Launcher Update History and Recovery** under **Długosz** in Start, or use the command above. Earlier versions of Launcher Setup placed it under **Długosz Launcher**. Launcher Setup creates the shortcut for its installation scope. The view works offline and independently of Launcher. It shows the previous and current builds recorded by Setup and checks the active executable against the recorded digest. Add `--scope user` or `--scope machine` to inspect a single installation.
@@ -77,7 +77,7 @@ try {
     New-Item -Path $state -Force | Out-Null
     New-ItemProperty -Path $state -Name URLOverride -PropertyType String `
         -Value 'https://127.0.0.1:1' | Out-Null
-    Start-Process -FilePath $updater -ArgumentList $suite, '--check' -Wait
+    Start-Process -FilePath $updater -ArgumentList 'Dlugosz', $suite, '--check' -Wait
 } finally {
     if (Test-Path -LiteralPath $state) { Remove-Item -LiteralPath $state }
 }

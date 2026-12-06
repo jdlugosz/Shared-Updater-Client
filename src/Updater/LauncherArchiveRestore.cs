@@ -61,7 +61,7 @@ internal static class LauncherArchiveRestore
             var settings = WindowsSettings.Read("launcher", scope);
             using var transport = createTransport();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var feed = transport.CheckAsync(settings.Endpoint, WindowsSettings.GetInstallationId(), "launcher", deadline.Token)
+            var feed = transport.CheckAsync(settings.Endpoint, WindowsSettings.GetInstallationId(), SuiteIdentity.Launcher, deadline.Token)
                 .GetAwaiter().GetResult();
             if (FindPair(feed, receipt) is not { } pair)
                 return;

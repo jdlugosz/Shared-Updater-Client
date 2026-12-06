@@ -72,14 +72,14 @@ ordinary desktop user's context. The conventional locations are
 
 | Invocation arguments | Behavior |
 | --- | --- |
-| `<suite> --scope user` or `<suite> --scope machine` | Automatic check when due |
-| `<suite> --check --scope <scope>` | Interactive check and package browser, bypassing cadence and retry |
-| `<suite> --check --scope <scope> --anchor <hwnd> <pid>` | Interactive check with optional About-window placement |
-| `launcher --recovery [--scope <scope>]` | Launcher-only offline recovery and optional catalog browsing |
-| `launcher --review-status --scope <scope>` | Launcher-only silent probe for an outstanding review |
-| `launcher --review-reminder --scope <scope>` | Launcher-only offline reminder when due |
+| `<publisher> <suite> --scope <scope>` | Automatic check when due |
+| `<publisher> <suite> --check --scope <scope>` | Interactive check and package browser, bypassing cadence and retry |
+| `<publisher> <suite> --check --scope <scope> --anchor <hwnd> <pid>` | Interactive check with optional About-window placement |
+| `Dlugosz launcher --recovery [--scope <scope>]` | Launcher-only offline recovery and optional catalog browsing |
+| `Dlugosz launcher --review-status --scope <scope>` | Launcher-only silent probe for an outstanding review |
+| `Dlugosz launcher --review-reminder --scope <scope>` | Launcher-only offline reminder when due |
 
-Suite arguments are case-insensitive ASCII. Pass `user` or `machine` literally.
+Publisher and suite arguments are case-insensitive ASCII. The supported publisher is `Dlugosz`. Pass `user` or `machine` literally.
 For a scoped Launcher manual check, an outstanding review opens first. Choose
 **More options** in that review to open the catalog.
 For placement, pass the HWND and owning PID as nonzero decimal integers. The
@@ -102,7 +102,7 @@ from the suite's HKCU settings. Its units are whole UTC days since 1601-01-01.
 
 Ordinary checks return `0` on normal completion, including nothing due, a busy
 session, or an accepted handoff, `1` for a check or settings failure, and `2`
-for invalid arguments. For Launcher `--review-status`, `3` means a
+for invalid arguments, and `4` for a well-formed request for an unsupported publisher. For Launcher `--review-status`, `3` means a
 verified receipt awaits review, `0` means none, and `2` means an invalid request
 or unreadable state. Use the registration and, for Launcher, the verified
 receipt to establish what was installed. The worker and resume switches are
