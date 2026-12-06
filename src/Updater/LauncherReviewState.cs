@@ -9,14 +9,11 @@ namespace SharedUpdater;
 
 internal static class LauncherReviewState
 {
-    private const string LauncherKey = @"Software\Długosz\Updater\launcher";
-    private const string ReviewKey = LauncherKey + @"\Review";
     private static readonly TimeSpan ReminderInterval = TimeSpan.FromDays(1);
 
     internal static bool IsKept(LauncherUpdateReceipt receipt)
     {
-        using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-        using var state = user.OpenSubKey(ReviewKey);
+        using var state = WindowsSettings.OpenLauncherState("Review");
         return IsKept(state, receipt);
     }
 
@@ -31,21 +28,19 @@ internal static class LauncherReviewState
     {
         // Serialize Keep writes for this Windows user so an older review window
         // cannot overwrite an acknowledgement written by a newer one.
-        using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+        using var gate = WindowsSettings.TryAcquireMaintenance("launcher-recovery");
         if (gate is null)
             throw new IOException("Another Launcher recovery window is saving its decision.");
 
         bool kept = TryKeep(expected, LauncherUpdateReceiptReader.Read, () =>
         {
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-            return user.CreateSubKey(ReviewKey);
+            return WindowsSettings.CreateLauncherState("Review");
         });
         if (kept)
         {
             try
             {
-                using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-                using var state = user.OpenSubKey(LauncherKey, writable: true);
+                using var state = WindowsSettings.OpenLauncherState(writable: true);
                 state?.DeleteValue(ReminderName(expected.Target.Scope), throwOnMissingValue: false);
             }
             catch (Exception error) when (IsReminderStateFailure(error))
@@ -75,19 +70,18 @@ internal static class LauncherReviewState
     {
         try
         {
-            using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+            using var gate = WindowsSettings.TryAcquireMaintenance("launcher-recovery");
             if (gate is null)
                 return false;
             var installation = LauncherRecovery.ReadInstallation(scope);
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
             string name = ReminderName(scope);
             if (!installation.IsPending || installation.Receipt is not { } receipt)
             {
-                using var state = user.OpenSubKey(LauncherKey, writable: true);
+                using var state = WindowsSettings.OpenLauncherState(writable: true);
                 state?.DeleteValue(name, throwOnMissingValue: false);
                 return false;
             }
-            using var launcher = user.CreateSubKey(LauncherKey);
+            using var launcher = WindowsSettings.CreateLauncherState();
             string? saved = ReadReminder(launcher, name);
             long deadline = NextReminderFileTime(receipt, saved, now);
             string value = ReminderValue(receipt, deadline);
@@ -106,14 +100,13 @@ internal static class LauncherReviewState
     {
         try
         {
-            using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+            using var gate = WindowsSettings.TryAcquireMaintenance("launcher-recovery");
             if (gate is null)
                 return;
             var current = LauncherRecovery.ReadInstallation(expected.Target.Scope);
             if (!current.IsPending || current.Receipt is not { } receipt || !SameToken(Token(receipt), Token(expected)))
                 return;
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-            using var launcher = user.CreateSubKey(LauncherKey);
+            using var launcher = WindowsSettings.CreateLauncherState();
             launcher.SetValue(ReminderName(receipt.Target.Scope),
                 ReminderValue(receipt, DateTimeOffset.UtcNow.Add(ReminderInterval).ToFileTime()), RegistryValueKind.String);
         }
@@ -128,8 +121,7 @@ internal static class LauncherReviewState
     {
         try
         {
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-            using var launcher = user.OpenSubKey(LauncherKey, writable: true);
+            using var launcher = WindowsSettings.OpenLauncherState(writable: true);
             string name = ReminderName(receipt.Target.Scope);
             if (launcher is null || ReadReminder(launcher, name) is not string saved)
                 return;

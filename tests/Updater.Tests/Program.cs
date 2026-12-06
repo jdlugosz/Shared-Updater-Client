@@ -50,6 +50,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Package browser fits beside About within the work area", () => RunSync(CheckPlacement)),
     ("Package browser restores wholly inside the current monitor work area", () => RunSync(CheckRestoredPlacement)),
     ("Cadence uses UTC days and recovers after clock rollback", () => RunSync(CheckCadence)),
+    ("Publisher settings migrate once and preserve scope and mirror precedence", () => RunSync(PublisherSettingsTests.VerifyMigration)),
     ("Automatic retry waits at least one hour and honors a bounded server delay", () => RunSync(CheckRetryDelay)),
     ("HTTP check-in, no-store, and Retry-After", CheckTransportAsync),
     ("Feed checks report communication failures and can recover", RetryFeedAsync),

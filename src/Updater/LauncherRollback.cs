@@ -24,13 +24,13 @@ internal static class LauncherRollback
         {
             // Pending review runs inside the suite session. Standalone recovery
             // acquires it here before the receipt gate and before changing files.
-            using var session = suiteLockHeld ? null : WindowsSettings.TryAcquire("launcher");
+            using var session = suiteLockHeld ? null : WindowsSettings.TryAcquire(SuiteIdentity.Launcher);
             if (!suiteLockHeld && session is null)
             {
                 notice = "A Launcher update session is open. Close it before rolling back.";
                 return false;
             }
-            using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+            using var gate = WindowsSettings.TryAcquireMaintenance("launcher-recovery");
             if (gate is null)
             {
                 notice = "Another Launcher recovery action is in progress. Try again when it finishes.";

@@ -619,8 +619,8 @@ internal sealed class PackageBrowser : Form
             return;
         try
         {
-            uint days = WindowsSettings.ReadCadenceDays(feed.Suite, selection);
-            WindowsSettings.RecordTrack(feed.Suite, selection);
+            uint days = WindowsSettings.ReadCadenceDays(requestingSuite, selection);
+            WindowsSettings.RecordTrack(requestingSuite, selection);
             track = selection;
             DisplayCadence(days);
             MarkUpdateChoices();
@@ -645,7 +645,7 @@ internal sealed class PackageBrowser : Form
             return;
         try
         {
-            WindowsSettings.RecordCadenceDays(feed.Suite, track, days);
+            WindowsSettings.RecordCadenceDays(requestingSuite, track, days);
             cadenceDays = days;
             status.Set(days == 0 ? "Automatic checks are off." :
                 days == 1 ? "Automatic checks are scheduled daily." : $"Automatic checks are scheduled every {days} days.",

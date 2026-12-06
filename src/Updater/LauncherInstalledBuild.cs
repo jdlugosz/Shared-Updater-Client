@@ -34,7 +34,6 @@ internal sealed record LauncherRevertTarget(string Version, LauncherArchiveIdent
 // a catalog choice only; it cannot authorize maintenance or any file changes.
 internal static class LauncherInstalledBuild
 {
-    private const string StateKey = @"Software\Długosz\Updater\launcher\InstalledBuild";
     private const int MaximumArchiveRecordLength = 16 * 1024;
     private sealed record ArchiveRecord(string Token, string Directory, string UserSid,
         LauncherReceiptBuild Installed, LauncherArchiveIdentity Current, LauncherArchiveIdentity? Previous);
@@ -43,13 +42,12 @@ internal static class LauncherInstalledBuild
     {
         try
         {
-            using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+            using var gate = WindowsSettings.TryAcquireMaintenance("launcher-recovery");
             if (gate is null)
                 return;
             TryRemember(receipt, buildId, LauncherUpdateReceiptReader.Read, () =>
             {
-                using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-                return user.CreateSubKey(StateKey);
+                return WindowsSettings.CreateLauncherState("InstalledBuild");
             }, archive);
         }
         catch (Exception error) when (IsStateFailure(error))
@@ -99,8 +97,7 @@ internal static class LauncherInstalledBuild
     {
         try
         {
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-            using var state = user.OpenSubKey(StateKey);
+            using var state = WindowsSettings.OpenLauncherState("InstalledBuild");
             return ReadPreviousArchive(state, receipt);
         }
         catch (Exception error) when (IsStateFailure(error))
@@ -135,8 +132,7 @@ internal static class LauncherInstalledBuild
     {
         try
         {
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-            using var state = user.OpenSubKey(StateKey);
+            using var state = WindowsSettings.OpenLauncherState("InstalledBuild");
             return Read(state, receipt);
         }
         catch (Exception error) when (IsStateFailure(error))

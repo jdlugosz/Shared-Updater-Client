@@ -17,13 +17,11 @@ internal sealed record LauncherSkipSnapshot(
 
 internal static class LauncherSkipState
 {
-    private const string StateKey = @"Software\Długosz\Updater\launcher\SkippedBuilds";
 
     internal static LauncherSkipSnapshot Read(InstallScope scope) =>
         Read(scope, LauncherUpdateReceiptReader.ReadRegisteredTarget, () =>
         {
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-            return user.OpenSubKey(StateKey);
+            return WindowsSettings.OpenLauncherState("SkippedBuilds");
         });
 
     internal static LauncherSkipSnapshot Read(InstallScope scope,
@@ -51,14 +49,13 @@ internal static class LauncherSkipState
 
     internal static bool TrySetBuild(LauncherRegisteredTarget expected, string build, bool skipped)
     {
-        using var gate = WindowsSettings.TryAcquire("launcher-skips");
+        using var gate = WindowsSettings.TryAcquireMaintenance("launcher-skips");
         if (gate is null)
             throw new IOException("Another Launcher update window is saving its skip preference.");
 
         return TrySetBuild(expected, build, skipped, LauncherUpdateReceiptReader.ReadRegisteredTarget, create =>
         {
-            using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-            return create ? user.CreateSubKey(StateKey) : user.OpenSubKey(StateKey, writable: true);
+            return create ? WindowsSettings.CreateLauncherState("SkippedBuilds") : WindowsSettings.OpenLauncherState("SkippedBuilds", writable: true);
         });
     }
 

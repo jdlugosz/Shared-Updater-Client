@@ -172,7 +172,7 @@ internal static class Program
         LauncherRevertTarget? recoveryRevert = null)
     {
         string suite = identity.Suite;
-        using var session = WindowsSettings.TryAcquire(suite);
+        using var session = WindowsSettings.TryAcquire(identity);
         if (session is null)
         {
             if (manual)
@@ -292,7 +292,7 @@ internal static class Program
         bool resuming, PackageStatus? resumeNotice, Func<UpdateTransport> createTransport, LauncherRevertTarget? revert)
     {
         string suite = identity.Suite;
-        var settings = WindowsSettings.Read(suite, scope);
+        var settings = WindowsSettings.Read(identity, scope);
         if (!manual && !resuming && !UpdatePolicy.IsDue(settings.CadenceDays, settings.LastSuccessfulAutomaticCheckDay,
                 settings.AutomaticRetryAfterUtc, DateTimeOffset.UtcNow))
             return new(0);
@@ -313,7 +313,7 @@ internal static class Program
                 if (manual && RetryManualCheck(failure, resumeNotice, UpdaterWindowTitle.ForSuite(suite)))
                     continue;
                 if (!manual)
-                    WindowsSettings.RecordAutomaticRetry(suite,
+                    WindowsSettings.RecordAutomaticRetry(identity,
                         UpdatePolicy.AutomaticRetryTime(DateTimeOffset.UtcNow, failure.RetryAfter));
                 return new(1);
             }
@@ -323,14 +323,14 @@ internal static class Program
         {
             var knownTracks = UpdatePolicy.RememberTracks(feed, settings.Registration, settings.KnownTracks);
             if (!knownTracks.SequenceEqual(settings.KnownTracks, StringComparer.Ordinal))
-                WindowsSettings.RecordKnownTracks(suite, knownTracks);
+                WindowsSettings.RecordKnownTracks(identity, knownTracks);
         }
         else
         {
             if (!resuming && UpdatePolicy.FindAutomaticUpdaterUpgrade(feed, UpdatePolicy.RunningUpdaterVersion,
                     UpdatePolicy.NativePlatform) is { } updater && UpdaterSelfInstall.TryStart(updater, transport, identity, feed.Title, scope))
                 return new(0, UpdaterHandoffAccepted: true);
-            WindowsSettings.RecordAutomaticSuccess(suite, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
+            WindowsSettings.RecordAutomaticSuccess(identity, UpdatePolicy.CheckDay(DateTimeOffset.UtcNow));
         }
         var skips = suite == "launcher" && scope is { } skipScope ? LauncherSkipState.Read(skipScope) : null;
         var upgrade = skips?.Status == LauncherSkipReadStatus.Unreadable ? null :

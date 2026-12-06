@@ -38,7 +38,7 @@ with other valid version strings.
 ## Register the installed copy
 
 After committing the installation, write these `REG_SZ` values in the 64-bit
-registry view at `Software\Długosz\Updater\Suites\<suite>`. Use HKCU for
+registry view at `Software\Długosz\Updater\Publishers\<publisher>\Suites\<suite>`. Use HKCU for
 **Just me** and HKLM for **All users**.
 
 | Value | Example | Meaning |
@@ -51,7 +51,7 @@ Repair, downgrade, and uninstall need to keep the scoped registration consistent
 with the active files. On uninstall, remove the suite registration owned by that
 copy. The shared client installer owns its own registration and the persistent
 UUID. The Updater owns check dates, track choices, and other preferences under
-`HKCU\Software\Długosz\Updater\<suite>`. These preferences are per Windows
+`HKCU\Software\Długosz\Updater\Publishers\<publisher>\<suite>`. These preferences are per Windows
 user and suite and are shared across that user's installation scopes. See the
 [registry reference](DESIGN.md#registration-identity-and-preferences).
 
@@ -59,7 +59,7 @@ An explicit `--scope` selects only that hive's registration. Without it the
 Updater tries HKCU first and then HKLM. An unregistered suite can be browsed
 manually. Installed-build matching and automatic product selection need a
 registration. Launcher has an additional fallback that reads the active
-executable's version from the scoped Launcher uninstall registration.
+executable's version from the scoped Launcher uninstall registration. Existing Dlugosz installations can also use the former `Updater\Suites\<suite>` key during an upgrade.
 
 ## Start checks from the application
 
@@ -86,7 +86,7 @@ For placement, pass the HWND and owning PID as nonzero decimal integers. The
 Updater verifies the window and its process and uses an ordinary placement if
 the anchor is unavailable. The application's About button can launch the process
 and return immediately. The Updater serializes checks and browsing per user and
-suite with an exclusive handle on `%LOCALAPPDATA%\Długosz\Updater\Locks\suite-<suite>.lock`.
+publisher and suite with an exclusive handle on `%LOCALAPPDATA%\Długosz\Updater\Locks\suite-<publisher>.<suite>.lock`.
 If a session already holds the lock, automatic checks exit quietly and manual
 checks display that the suite already has an open session.
 

@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Security;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
 
@@ -28,23 +29,23 @@ internal static class WindowsSettings
     private const string LastSuccessValue = "LastSuccessfulAutomaticCheckDay";
     private const string RetryAfterValue = "AutomaticRetryAfterUtc";
     private const string CadenceValue = "CadenceDays";
+    private const string MigrationValue = "PublisherStateMigrated";
     private static readonly Uri DefaultEndpoint = new("https://updates.dlugosz.enterprises/");
 
-    public static SuiteSettings Read(string suite, InstallScope? explicitScope = null)
+    public static SuiteSettings Read(SuiteIdentity identity, InstallScope? explicitScope = null)
     {
-        suite = CanonicalSuite(suite);
-        var registration = ReadRegistration(explicitScope ?? InstallScope.User, suite);
+        using var state = OpenProductState(identity);
+        var registration = ReadRegistration(explicitScope ?? InstallScope.User, identity);
         if (registration is null && explicitScope is null)
-            registration = ReadRegistration(InstallScope.Machine, suite);
+            registration = ReadRegistration(InstallScope.Machine, identity);
 
         using var user = OpenUpdaterKey(InstallScope.User);
-        using var state = user?.OpenSubKey(suite);
-        string? url = ReadText(state, "URLOverride") ?? ReadText(user, "URLOverride");
-        string? track = ReadText(state, "Track") ?? ReadText(user, "Track");
-        uint cadence = ReadCadenceDays(state, user, track);
+        using var publisher = user?.OpenSubKey(PublisherPath(identity));
+        string? track = ReadText(state, "Track") ?? ReadText(publisher, "Track");
+        uint cadence = ReadCadenceDays(state, publisher, track);
         string[] knownTracks = state?.GetValue("KnownTracks") is string[] savedLabels
             ? [.. savedLabels.Where(Protocol.IsTrackLabel)] : [];
-        return new SuiteSettings(ReadEndpoint(url), cadence, track, knownTracks,
+        return new SuiteSettings(ReadProductEndpoint(state, publisher), cadence, track, knownTracks,
             ReadDword(state, LastSuccessValue), ReadRetryAfter(state), registration);
     }
 
@@ -108,46 +109,46 @@ internal static class WindowsSettings
         throw new InvalidDataException("The configured installation ID is invalid.");
     }
 
-    public static void RecordAutomaticSuccess(string suite, uint day)
+    public static void RecordAutomaticSuccess(SuiteIdentity identity, uint day)
     {
-        using var state = CreateStateKey(suite);
+        using var state = CreateStateKey(identity);
         state.SetValue(LastSuccessValue, unchecked((int)day), RegistryValueKind.DWord);
         state.DeleteValue(RetryAfterValue, throwOnMissingValue: false);
     }
 
-    public static void RecordAutomaticRetry(string suite, DateTimeOffset when)
+    public static void RecordAutomaticRetry(SuiteIdentity identity, DateTimeOffset when)
     {
-        using var state = CreateStateKey(suite);
+        using var state = CreateStateKey(identity);
         state.SetValue(RetryAfterValue, when.ToFileTime(), RegistryValueKind.QWord);
     }
 
-    public static void RecordKnownTracks(string suite, string[] tracks)
+    public static void RecordKnownTracks(SuiteIdentity identity, string[] tracks)
     {
-        using var state = CreateStateKey(suite);
+        using var state = CreateStateKey(identity);
         state.SetValue("KnownTracks", tracks, RegistryValueKind.MultiString);
     }
 
-    public static void RecordTrack(string suite, string track)
+    public static void RecordTrack(SuiteIdentity identity, string track)
     {
         if (!Protocol.IsTrackLabel(track))
             throw new InvalidDataException("The Track setting must be a valid track label.");
 
-        using var state = CreateStateKey(suite);
+        using var state = CreateStateKey(identity);
         state.SetValue("Track", track, RegistryValueKind.String);
     }
 
-    internal static uint ReadCadenceDays(string suite, string? track)
+    internal static uint ReadCadenceDays(SuiteIdentity identity, string? track)
     {
-        suite = CanonicalSuite(suite);
+        using var state = OpenProductState(identity);
         using var user = OpenUpdaterKey(InstallScope.User);
-        using var state = user?.OpenSubKey(suite);
-        return ReadCadenceDays(state, user, track);
+        using var publisher = user?.OpenSubKey(PublisherPath(identity));
+        return ReadCadenceDays(state, publisher, track);
     }
 
-    internal static void RecordCadenceDays(string suite, string? track, uint days)
+    internal static void RecordCadenceDays(SuiteIdentity identity, string? track, uint days)
     {
         string value = TrackCadenceValue(track);
-        using var state = CreateStateKey(suite);
+        using var state = CreateStateKey(identity);
         state.SetValue(value, unchecked((int)days), RegistryValueKind.DWord);
     }
 
@@ -165,9 +166,16 @@ internal static class WindowsSettings
         return $"{CadenceValue}.{Convert.ToHexString(Encoding.ASCII.GetBytes(label))}";
     }
 
-    public static IDisposable? TryAcquire(string suite)
+    public static IDisposable? TryAcquire(SuiteIdentity identity)
     {
-        suite = CanonicalSuite(suite);
+        ValidateIdentity(identity);
+        return TryAcquireFile($"suite-{identity.Publisher}.{identity.Suite}.lock");
+    }
+
+    internal static IDisposable? TryAcquireMaintenance(string operation) => TryAcquireFile($"suite-{operation}.lock");
+
+    private static IDisposable? TryAcquireFile(string file)
+    {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (local.Length == 0)
             throw new InvalidDataException("The current user has no local application data folder.");
@@ -177,7 +185,7 @@ internal static class WindowsSettings
         // Keep the file in place so every process coordinates through the same path.
         try
         {
-            return new FileStream(Path.Combine(directory, $"suite-{suite}.lock"),
+            return new FileStream(Path.Combine(directory, file),
                 FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException exception) when ((exception.HResult & 0xffff) is 32 or 33)
@@ -186,13 +194,10 @@ internal static class WindowsSettings
         }
     }
 
-    private static string CanonicalSuite(string suite)
+    private static void ValidateIdentity(SuiteIdentity identity)
     {
-        ArgumentNullException.ThrowIfNull(suite);
-        string canonical = suite.ToLowerInvariant();
-        if (suite.Any(c => !char.IsAscii(c)) || !Protocol.IsIdentifier(canonical, suite: true))
-            throw new ArgumentException("The Application Suite name is invalid.", nameof(suite));
-        return canonical;
+        if (!identity.IsSupported || !Protocol.IsIdentifier(identity.Suite, suite: true))
+            throw new ArgumentException("A supported publisher and canonical application suite are required.", nameof(identity));
     }
 
     private static RegistryKey OpenBaseKey(InstallScope scope)
@@ -212,19 +217,111 @@ internal static class WindowsSettings
         return root.OpenSubKey(UpdaterKey);
     }
 
-    private static RegistryKey CreateStateKey(string suite)
+    private static string PublisherPath(SuiteIdentity identity) => $@"Publishers\{identity.Publisher}";
+    private static string ProductStatePath(SuiteIdentity identity) => $@"{PublisherPath(identity)}\{identity.Suite}";
+
+    internal static RegistryKey? OpenLauncherState(string? section = null, bool writable = false) =>
+        OpenProductState(SuiteIdentity.Launcher, section, writable);
+
+    internal static RegistryKey CreateLauncherState(string? section = null) => CreateStateKey(SuiteIdentity.Launcher, section);
+
+    private static RegistryKey CreateStateKey(SuiteIdentity identity, string? section = null) =>
+        OpenProductState(identity, section, writable: true, create: true)!;
+
+    private static RegistryKey? OpenProductState(SuiteIdentity identity, string? section = null, bool writable = false, bool create = false)
     {
-        suite = CanonicalSuite(suite);
+        ValidateIdentity(identity);
         using var root = OpenBaseKey(InstallScope.User);
-        return root.CreateSubKey($@"{UpdaterKey}\{suite}");
+        using var updater = root.CreateSubKey(UpdaterKey);
+        string path = ProductStatePath(identity);
+        using (var state = updater.OpenSubKey(path))
+            if (state?.GetValue(MigrationValue) is not 1)
+                MigrateWithLock(updater, identity);
+        if (section is not null)
+            path += $@"\{section}";
+        return create ? updater.CreateSubKey(path) : updater.OpenSubKey(path, writable);
     }
 
-    private static SuiteRegistration? ReadRegistration(InstallScope scope, string suite)
+    private static void MigrateWithLock(RegistryKey updater, SuiteIdentity identity)
+    {
+        using var user = WindowsIdentity.GetCurrent();
+        using var gate = new Mutex(false, @$"Local\Dlugosz.Updater.PublisherState.{user.User?.Value}");
+        try
+        {
+            if (!gate.WaitOne(TimeSpan.FromSeconds(5)))
+                throw new IOException("Another Updater is migrating publisher settings.");
+        }
+        catch (AbandonedMutexException) { }
+        try { MigrateProductState(updater, identity); }
+        finally { gate.ReleaseMutex(); }
+    }
+
+    internal static void MigrateProductState(RegistryKey updater, SuiteIdentity identity)
+    {
+        ValidateIdentity(identity);
+        using var publisher = updater.CreateSubKey(PublisherPath(identity));
+        if (publisher.GetValue(MigrationValue) is not 1)
+        {
+            CopyMissingValue(updater, publisher, "Track");
+            CopyMissingValue(updater, publisher, CadenceValue);
+            if (updater.GetValue("URLOverride", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is { } legacyUrl)
+            {
+                var kind = updater.GetValueKind("URLOverride");
+                CopyMissingValue(updater, publisher, "URLOverride");
+                publisher.SetValue("LegacyProductURLOverride", legacyUrl, kind);
+                updater.DeleteValue("URLOverride", throwOnMissingValue: false);
+            }
+            publisher.SetValue(MigrationValue, 1, RegistryValueKind.DWord);
+        }
+
+        using var state = updater.CreateSubKey(ProductStatePath(identity));
+        if (state.GetValue(MigrationValue) is 1)
+            return;
+        using var legacy = updater.OpenSubKey(identity.Suite);
+        if (legacy is not null)
+        {
+            foreach (string name in legacy.GetValueNames())
+                CopyMissingValue(legacy, state, name);
+            if (identity.IsLauncher)
+            {
+                foreach (string name in new[] { "Review", "InstalledBuild", "SkippedBuilds", "BootstrapOffered.AllUsers", "BootstrapOffered.JustMe" })
+                {
+                    using var oldSection = legacy.OpenSubKey(name);
+                    if (oldSection is null)
+                        continue;
+                    using var newSection = state.CreateSubKey(name);
+                    foreach (string value in oldSection.GetValueNames())
+                        CopyMissingValue(oldSection, newSection, value);
+                }
+            }
+        }
+        state.SetValue(MigrationValue, 1, RegistryValueKind.DWord);
+    }
+
+    private static void CopyMissingValue(RegistryKey source, RegistryKey destination, string name)
+    {
+        const RegistryValueOptions raw = RegistryValueOptions.DoNotExpandEnvironmentNames;
+        if (destination.GetValue(name, null, raw) is null && source.GetValue(name, null, raw) is { } value)
+            destination.SetValue(name, value, source.GetValueKind(name));
+    }
+
+    internal static Uri ReadProductEndpoint(RegistryKey? state, RegistryKey? publisher) =>
+        ReadEndpoint(ReadText(state, "URLOverride") ?? ReadText(publisher, "URLOverride"));
+
+    internal static Uri ReadMaintainerEndpoint()
+    {
+        using var state = OpenProductState(new(SuiteIdentity.Dlugosz, "shared-updater"));
+        using var updater = OpenUpdaterKey(InstallScope.User);
+        return ReadEndpoint(ReadText(updater, "URLOverride"));
+    }
+
+    private static SuiteRegistration? ReadRegistration(InstallScope scope, SuiteIdentity identity)
     {
         using var root = OpenBaseKey(scope);
-        using var registration = root.OpenSubKey($@"{UpdaterKey}\Suites\{suite}");
+        using var updater = root.OpenSubKey(UpdaterKey);
+        using var registration = OpenRegistration(updater, identity);
         if (registration is null)
-            return suite == "launcher" ? ReadLauncherRegistration(root, scope) : null;
+            return identity.IsLauncher ? ReadLauncherRegistration(root, scope) : null;
 
         string? package = ReadText(registration, "Package");
         string? version = ReadText(registration, "Version");
@@ -234,6 +331,10 @@ internal static class WindowsSettings
             throw new InvalidDataException("The suite registration requires valid Package and Build identifiers and a Version.");
         return new SuiteRegistration(package, version, build);
     }
+
+    internal static RegistryKey? OpenRegistration(RegistryKey? updater, SuiteIdentity identity) =>
+        updater?.OpenSubKey($@"{PublisherPath(identity)}\Suites\{identity.Suite}") ??
+        (identity.IsSupported ? updater?.OpenSubKey($@"Suites\{identity.Suite}") : null);
 
     private static SuiteRegistration? ReadLauncherRegistration(RegistryKey root, InstallScope scope)
     {

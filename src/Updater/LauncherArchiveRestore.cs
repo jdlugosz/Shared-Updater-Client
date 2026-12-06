@@ -45,10 +45,10 @@ internal static class LauncherArchiveRestore
                 !CanRestore(receipt) || HasInterruptedRestore(receipt.Target))
                 return;
 
-            using var session = suiteLockHeld ? null : WindowsSettings.TryAcquire("launcher");
+            using var session = suiteLockHeld ? null : WindowsSettings.TryAcquire(SuiteIdentity.Launcher);
             if (!suiteLockHeld && session is null)
                 return;
-            using var gate = WindowsSettings.TryAcquire("launcher-recovery");
+            using var gate = WindowsSettings.TryAcquireMaintenance("launcher-recovery");
             var scope = receipt.Target.Scope;
             if (gate is null || LauncherUpdateReceiptReader.Read(scope) != receipt || !LauncherReviewState.IsKept(receipt))
                 return;
@@ -58,7 +58,7 @@ internal static class LauncherArchiveRestore
                 skips.Builds.Contains(receipt.ArchiveHistory.Previous.Build))
                 return;
 
-            var settings = WindowsSettings.Read("launcher", scope);
+            var settings = WindowsSettings.Read(SuiteIdentity.Launcher, scope);
             using var transport = createTransport();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var feed = transport.CheckAsync(settings.Endpoint, WindowsSettings.GetInstallationId(), SuiteIdentity.Launcher, deadline.Token)
@@ -94,8 +94,8 @@ internal static class LauncherArchiveRestore
     {
         try
         {
-            using var session = WindowsSettings.TryAcquire("launcher");
-            using var gate = session is null ? null : WindowsSettings.TryAcquire("launcher-recovery");
+            using var session = WindowsSettings.TryAcquire(SuiteIdentity.Launcher);
+            using var gate = session is null ? null : WindowsSettings.TryAcquireMaintenance("launcher-recovery");
             if (gate is null || LauncherUpdateReceiptReader.ReadRegisteredTarget(target.Scope) is not { } current ||
                 !target.IsSameInstallation(current) || !LauncherMaintenanceTrust.IsTrustedForInterruptedRestore(current))
                 return false;
