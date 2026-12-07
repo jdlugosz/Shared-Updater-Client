@@ -265,7 +265,7 @@ internal sealed class PackageBrowser : Form
         {
             Shown += (_, _) =>
             {
-                SelectPackage(initial);
+                SelectPackage(initial, revealUpdater: showUpdaterArtifacts && revertTarget is null);
                 packages.Focus();
             };
         }
@@ -383,7 +383,7 @@ internal sealed class PackageBrowser : Form
             UpdateVersionButton();
             QueueHeaderFit();
             if (RefreshPackages(preferred) is { } selected)
-                SelectPackage(selected);
+                SelectPackage(selected, revealUpdater: show);
             if (preferred is not null)
                 packages.Focus();
             UpdateButtons();
@@ -571,6 +571,8 @@ internal sealed class PackageBrowser : Form
                     saved is not null ? RowMarker.Downloaded : RowMarker.None;
                 string markerText = MarkerText(marker);
                 string trackNames = string.Join(", ", artifact.Tracks);
+                string requirementNames = string.Join(", ", artifact.Requirements.Where(
+                    requirement => requirement != UpdatePolicy.ScopedUpdaterSetupCapability));
                 var item = new ListViewItem(
                     [artifact.DisplayTitle, artifact.Version, artifact.Platform, trackNames, markerText],
                     (int)marker, group)
@@ -579,7 +581,7 @@ internal sealed class PackageBrowser : Form
                     ToolTipText = artifact.Title + (markerText.Length == 0 ? "" : $"\r\n{markerText}") +
                         (trackNames.Length == 0 ? "" : $"\r\nTrack {trackNames}") +
                         (saved is null ? "" : $"\r\nSaved {saved.CompletedUtc.LocalDateTime:g}\r\n{saved.Path}") +
-                        (artifact.Requirements.Count == 0 ? "" : $"\r\nRequires {string.Join(", ", artifact.Requirements)}") +
+                        (requirementNames.Length == 0 ? "" : $"\r\nRequires {requirementNames}") +
                         (IsSkipped(artifact) ? "\r\nSkipped for automatic updates on every track." : "")
                 };
                 if (!SystemInformation.HighContrast && marker is RowMarker.Older or RowMarker.Downloaded)
@@ -629,11 +631,30 @@ internal sealed class PackageBrowser : Form
                 pointer.Y + packages.LogicalToDeviceUnits(20), RowTipDuration);
     }
 
-    private static void SelectPackage(ListViewItem item)
+    private void SelectPackage(ListViewItem item, bool revealUpdater = false)
     {
+        ListViewItem? updater = null;
+        if (revealUpdater)
+        {
+            var choices = packages.Items.Cast<ListViewItem>()
+                .Where(row => ((Artifact)row.Tag!).Package == UpdatePolicy.UpdaterPackage).ToArray();
+            updater = choices.FirstOrDefault(row => ((Artifact)row.Tag!).Id == updaterUpgrade?.Id) ??
+                choices.FirstOrDefault(row => row.ImageIndex == (int)RowMarker.Installed) ?? choices.FirstOrDefault();
+        }
+
+        item = updater ?? item;
         item.Selected = true;
         item.Focused = true;
         item.EnsureVisible();
+        if (updater?.Group is { } group)
+        {
+            // Wait for the options above the list to finish relayout before scrolling.
+            packages.BeginInvoke(() =>
+            {
+                if (showUpdaterArtifacts && updater.ListView == packages)
+                    ListViewGroupScroll.AlignHeader(packages, group);
+            });
+        }
     }
 
     private ListViewItem? MarkUpdateChoices()
