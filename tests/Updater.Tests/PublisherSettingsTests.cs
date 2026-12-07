@@ -71,6 +71,24 @@ internal static class PublisherSettingsTests
             Require(userResolved?.GetValue("Version") as string == "11" &&
                 machineResolved?.GetValue("Version") as string == "21" && unknownResolved is null,
                 "Publisher registration keeps scope and limits the legacy fallback to Dlugosz.");
+
+            var clock = new SuiteIdentity(SuiteIdentity.Dlugosz, "theater-clock");
+            using var userClockEntry = user.CreateSubKey(publisher + @"\Suites\theater-clock");
+            using var machineClockEntry = machine.CreateSubKey(publisher + @"\Suites\theater-clock");
+            using var userClock = WindowsSettings.OpenRegistration(user, clock)!;
+            using var machineClock = WindowsSettings.OpenRegistration(machine, clock)!;
+            const string userExecutable = @"C:\Users\John\AppData\Local\Programs\Dlugosz\TheaterClock\TheaterClock.exe";
+            const string machineExecutable = @"C:\Program Files\Dlugosz\TheaterClock\TheaterClock.exe";
+            Require(WindowsSettings.ReadRegisteredArtwork(userClock) is null, "Older registrations may omit the artwork executable.");
+            userClockEntry.SetValue("ExecutablePath", userExecutable, RegistryValueKind.String);
+            machineClockEntry.SetValue("ExecutablePath", machineExecutable, RegistryValueKind.String);
+            Require(WindowsSettings.ReadRegisteredArtwork(userClock) == userExecutable &&
+                WindowsSettings.ReadRegisteredArtwork(machineClock) == machineExecutable,
+                "Artwork follows the selected publisher, suite, and scope.");
+            userClockEntry.SetValue("ExecutablePath", @"TheaterClock\TheaterClock.exe", RegistryValueKind.String);
+            machineClockEntry.SetValue("ExecutablePath", 42, RegistryValueKind.DWord);
+            Require(WindowsSettings.ReadRegisteredArtwork(userClock) is null && WindowsSettings.ReadRegisteredArtwork(machineClock) is null,
+                "Invalid optional artwork metadata is ignored.");
         }
         finally { hive.DeleteSubKeyTree(path, throwOnMissingSubKey: false); }
     }

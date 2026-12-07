@@ -1,6 +1,8 @@
 // Shared Updater Client (Catalog) - src/Updater/BrowserPlacement.cs
 // <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
 
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text.Json;
@@ -232,14 +234,32 @@ internal static class BrowserPlacement
     internal static bool TryReadAnchor(BrowserAnchor anchor, out Rectangle bounds)
     {
         bounds = Rectangle.Empty;
-        if (anchor.ProcessId == 0 || GetWindowThreadProcessId(anchor.Window, out var pid) == 0 ||
-            pid != anchor.ProcessId || !IsWindowVisible(anchor.Window) || IsIconic(anchor.Window) ||
+        if (!OwnsAnchor(anchor) || !IsWindowVisible(anchor.Window) || IsIconic(anchor.Window) ||
             !GetWindowRect(anchor.Window, out var rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top)
             return false;
 
         bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
         return true;
     }
+
+    internal static string? ReadAnchorExecutable(BrowserAnchor anchor)
+    {
+        if (!OwnsAnchor(anchor))
+            return null;
+
+        try
+        {
+            using var process = Process.GetProcessById((int)anchor.ProcessId);
+            return process.MainModule?.FileName;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private static bool OwnsAnchor(BrowserAnchor anchor) => anchor.ProcessId != 0 &&
+        GetWindowThreadProcessId(anchor.Window, out var pid) != 0 && pid == anchor.ProcessId;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowRect

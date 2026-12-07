@@ -33,6 +33,8 @@ internal sealed class PackageBrowser : Form
     private string? track;
     private uint cadenceDays;
     private ImageList? rowImages;
+    private readonly string? installedArtworkExecutable;
+    private Icon? installedVersionIcon;
     private Font? recommendedRowFont;
     private int columnDpi = DefaultDpi;
     private ListViewItem? hoveredRow;
@@ -110,6 +112,9 @@ internal sealed class PackageBrowser : Form
         registration = settings?.Registration;
         this.applicationScope = applicationScope;
         this.anchor = anchor;
+        if (!updaterOnly)
+            installedArtworkExecutable = registration?.ArtworkExecutable ??
+                (anchor is { } owner ? BrowserPlacement.ReadAnchorExecutable(owner) : null);
         this.showUpdaterArtifacts = showUpdaterArtifacts;
         this.skips = skips;
         history = DownloadHistory.Load(out historyReadFailed);
@@ -145,7 +150,8 @@ internal sealed class PackageBrowser : Form
         var installed = new Label
         {
             Text = registration is null ? "Installed version unavailable" : $"Installed version {registration.Version}",
-            UseMnemonic = false, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0)
+            UseMnemonic = false, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0),
+            TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent
         };
         var trackLabel = new Label { Text = "Follow &track", AutoSize = true, Anchor = AnchorStyles.Left };
         var trackPreference = new FlowLayoutPanel
@@ -177,8 +183,24 @@ internal sealed class PackageBrowser : Form
         {
             preferences.Controls.AddRange([installed, trackPreference, cadencePreference]);
         }
-        packages.HandleCreated += (_, _) => RefreshPackageMetrics(preferences);
-        packages.DpiChangedAfterParent += (_, _) => RefreshPackageMetrics(preferences);
+        // Paint in the existing gutter so the icon never sets the flow panel's row height.
+        preferences.Paint += (_, e) =>
+        {
+            if (installedVersionIcon is not { } icon || installed.Parent != preferences)
+                return;
+
+            int rowBottom = trackPreference.Top >= installed.Bottom ? trackPreference.Top : preferences.ClientSize.Height;
+            int size = Math.Min(icon.Width, rowBottom);
+            if (size <= 0)
+                return;
+
+            int left = installed.Left + (installed.Padding.Left - size) / 2;
+            int top = Math.Clamp(installed.Top + (installed.Height - size) / 2, 0, rowBottom - size);
+            e.Graphics.DrawIcon(icon, new Rectangle(left, top, size, size));
+        };
+        preferences.Layout += (_, _) => preferences.Invalidate();
+        packages.HandleCreated += (_, _) => RefreshPackageMetrics(preferences, installed);
+        packages.DpiChangedAfterParent += (_, _) => RefreshPackageMetrics(preferences, installed);
         var headerRow = new RowStyle(SizeType.Absolute, cadence.Height + cadence.Margin.Vertical);
         var header = CreateHeader(preferences, headerRow);
 
@@ -395,10 +417,16 @@ internal sealed class PackageBrowser : Form
             TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
     }
 
-    private void RefreshPackageMetrics(FlowLayoutPanel preferences)
+    private void RefreshPackageMetrics(FlowLayoutPanel preferences, Label installed)
     {
         SetHoveredRow(null);
-        preferences.Padding = new Padding(packages.LogicalToDeviceUnits(22), 0, 0, 0);
+        int titlePadding = packages.LogicalToDeviceUnits(22);
+        installedVersionIcon?.Dispose();
+        installedVersionIcon = ReadInstalledVersionIcon(packages.LogicalToDeviceUnits(20));
+        installed.Padding = new Padding(installedVersionIcon is null ? 0 : titlePadding, 0, 0, 0);
+        preferences.Padding = new Padding(installedVersionIcon is null ? titlePadding : 0, 0, 0, 0);
+        preferences.Invalidate();
+        installed.Invalidate();
         tracks.DropDownWidth = packages.LogicalToDeviceUnits(220);
 
         int dpi = packages.DeviceDpi;
@@ -413,6 +441,19 @@ internal sealed class PackageBrowser : Form
         RefreshRowImages(packages.LogicalToDeviceUnits(16));
         // Wait for WinForms to finish adding the native ListView items after handle creation.
         packages.BeginInvoke(RefreshRecommendedRowFont);
+    }
+
+    private Icon? ReadInstalledVersionIcon(int size)
+    {
+        if (installedArtworkExecutable is not { } executable)
+            return null;
+
+        try { return System.Drawing.Icon.ExtractIcon(executable, 0, size); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+            ExternalException or SecurityException)
+        {
+            return null;
+        }
     }
 
     private void RefreshRecommendedRowFont()
@@ -962,6 +1003,7 @@ internal sealed class PackageBrowser : Form
             rowTipDelay.Dispose();
             toolTip.Dispose();
             upgradeFont.Dispose();
+            installedVersionIcon?.Dispose();
             catalogIcon.Dispose();
         }
     }

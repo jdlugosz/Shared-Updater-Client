@@ -11,7 +11,7 @@ namespace SharedUpdater;
 
 internal enum InstallScope { User, Machine }
 
-internal sealed record SuiteRegistration(string Package, string Version, string? Build);
+internal sealed record SuiteRegistration(string Package, string Version, string? Build, string? ArtworkExecutable = null);
 
 internal sealed record SuiteSettings(
     Uri Endpoint,
@@ -35,9 +35,7 @@ internal static class WindowsSettings
     public static SuiteSettings Read(SuiteIdentity identity, InstallScope? explicitScope = null)
     {
         using var state = OpenProductState(identity);
-        var registration = ReadRegistration(explicitScope ?? InstallScope.User, identity);
-        if (registration is null && explicitScope is null)
-            registration = ReadRegistration(InstallScope.Machine, identity);
+        var registration = ReadSuiteRegistration(identity, explicitScope);
 
         using var user = OpenUpdaterKey(InstallScope.User);
         using var publisher = user?.OpenSubKey(PublisherPath(identity));
@@ -48,6 +46,10 @@ internal static class WindowsSettings
         return new SuiteSettings(ReadProductEndpoint(state, publisher), cadence, track, knownTracks,
             ReadDword(state, LastSuccessValue), ReadRetryAfter(state), registration);
     }
+
+    internal static SuiteRegistration? ReadSuiteRegistration(SuiteIdentity identity, InstallScope? scope) =>
+        ReadRegistration(scope ?? InstallScope.User, identity) ??
+        (scope is null ? ReadRegistration(InstallScope.Machine, identity) : null);
 
     internal static bool CanOpenLauncherSetupAutomatically(InstallScope? scope)
     {
@@ -329,7 +331,24 @@ internal static class WindowsSettings
         if (package is null || !Protocol.IsIdentifier(package) || string.IsNullOrWhiteSpace(version) ||
             build is null || !Protocol.IsIdentifier(build))
             throw new InvalidDataException("The suite registration requires valid Package and Build identifiers and a Version.");
-        return new SuiteRegistration(package, version, build);
+        string? artwork = ReadRegisteredArtwork(registration);
+        if (artwork is null && identity.IsLauncher && ReadLauncherInstallationDirectory(root, scope) is { } directory)
+            artwork = Path.Combine(directory, "Launcher.exe");
+        return new SuiteRegistration(package, version, build, artwork);
+    }
+
+    internal static string? ReadRegisteredArtwork(RegistryKey registration)
+    {
+        try
+        {
+            string? path = ReadText(registration, "ExecutablePath");
+            return path is not null && Path.IsPathFullyQualified(path) &&
+                string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase) ? path : null;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
+        {
+            return null;
+        }
     }
 
     internal static RegistryKey? OpenRegistration(RegistryKey? updater, SuiteIdentity identity) =>
@@ -345,12 +364,13 @@ internal static class WindowsSettings
         // The active executable may have changed since Programs and Features was registered.
         try
         {
-            var version = FileVersionInfo.GetVersionInfo(Path.Combine(directory, "Launcher.exe"));
+            string executable = Path.Combine(directory, "Launcher.exe");
+            var version = FileVersionInfo.GetVersionInfo(executable);
             if (version.InternalName != "Launcher" || version.FileVersion is null)
                 return null;
             string number = new Version(version.FileMajorPart, version.FileMinorPart,
                 version.FileBuildPart, version.FilePrivatePart).ToString();
-            return new SuiteRegistration("launcher", number, null);
+            return new SuiteRegistration("launcher", number, null, executable);
         }
         catch (FileNotFoundException)
         {

@@ -46,6 +46,12 @@ registry view at `Software\Długosz\Updater\Publishers\<publisher>\Suites\<suite
 | `Package` | `theater-clock` | Primary package ID used in the Atom feed |
 | `Version` | `1.0.0` | Version of the active installed build |
 | `Build` | `theater-clock-1-0-0` | Immutable build ID used in the feed |
+| `ExecutablePath` | `C:\Program Files\Długosz\TheaterClock\TheaterClock.exe` | Optional absolute path to the installed app executable for its icon |
+
+The path identifies the installed copy for both automatic and manual checks.
+For older registrations, a manual check can get the icon from the About
+window's owning executable. The catalog displays the version label by itself
+when no app icon is available.
 
 Repair, downgrade, and uninstall need to keep the scoped registration consistent
 with the active files. On uninstall, remove the suite registration owned by that

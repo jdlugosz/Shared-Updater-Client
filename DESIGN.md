@@ -23,7 +23,7 @@ Read the 64-bit registry view. Use the stable ASCII suite ID in lowercase for su
 | `HKCU\Software\Długosz\Updater` | Unnamed `REG_SZ` for the fallback per-user UUID, `Anonymous` as a DWORD, and the Updater maintainer’s `URLOverride` |
 | `HKCU\Software\Długosz\Updater\Publishers\<publisher>` | Publisher defaults for `URLOverride`, `Track`, and `CadenceDays` |
 | `HKCU\Software\Długosz\Updater\Publishers\<publisher>\<suite>` | Suite preferences, `LastSuccessfulAutomaticCheckDay` as a DWORD, `AutomaticRetryAfterUtc` as a QWORD, and `KnownTracks` as `REG_MULTI_SZ` |
-| `HKCU` or `HKLM\Software\Długosz\Updater\Publishers\<publisher>\Suites\<suite>` | Installed `Package`, `Version`, and `Build` as strings |
+| `HKCU` or `HKLM\Software\Długosz\Updater\Publishers\<publisher>\Suites\<suite>` | Installed `Package`, `Version`, `Build`, and optional `ExecutablePath` as strings |
 
 Shared Updater setup generates a random UUIDv4 when it needs an ID. **All users** provisions the machine ID in HKLM as part of the elevated MSI transaction. **Just me** provisions an HKCU ID only when neither hive already has an ID. Existing IDs, including an explicit Nil UUID, survive repair, upgrades, and uninstall. The helper uses the HKLM ID if present and otherwise reads HKCU. With neither value present, it sends Nil. `Anonymous=1` in HKCU selects Nil for either scope.
 

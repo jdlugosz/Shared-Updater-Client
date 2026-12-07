@@ -384,17 +384,13 @@ internal static class UpdaterSelfInstall
     {
         string? name = SetupOriginName(identity, Environment.GetEnvironmentVariable(SourceNameVariable));
         string? executable = null;
-        if (identity.IsLauncher)
+        if (identity.IsSupported)
         {
             try
             {
-                var target = LauncherUpdateReceiptReader.ReadRegisteredTarget(scope ?? InstallScope.User);
-                if (target is null && scope is null)
-                    target = LauncherUpdateReceiptReader.ReadRegisteredTarget(InstallScope.Machine);
-                if (target is not null)
-                    executable = LauncherUpdateReceiptReader.FindArtworkExecutable(target);
+                executable = WindowsSettings.ReadSuiteRegistration(identity, scope)?.ArtworkExecutable;
             }
-            catch (Exception error) when (IsHandoffError(error)) { }
+            catch (Exception error) when (IsHandoffError(error) || error is InvalidDataException) { }
         }
         return new(name, executable);
     }
