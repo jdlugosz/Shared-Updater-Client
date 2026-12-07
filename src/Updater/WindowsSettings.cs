@@ -10,7 +10,7 @@ namespace SharedUpdater;
 
 internal enum InstallScope { User, Machine }
 
-internal sealed record SuiteRegistration(string Package, string Version, string? Build);
+internal sealed record SuiteRegistration(string Package, string Version, string? Build, string? ArtworkExecutable = null);
 
 internal sealed record SuiteSettings(
     Uri Endpoint,
@@ -232,7 +232,9 @@ internal static class WindowsSettings
         if (package is null || !Protocol.IsIdentifier(package) || string.IsNullOrWhiteSpace(version) ||
             build is null || !Protocol.IsIdentifier(build))
             throw new InvalidDataException("The suite registration requires valid Package and Build identifiers and a Version.");
-        return new SuiteRegistration(package, version, build);
+        string? artwork = suite == "launcher" && ReadLauncherInstallationDirectory(root, scope) is { } directory
+            ? Path.Combine(directory, "Launcher.exe") : null;
+        return new SuiteRegistration(package, version, build, artwork);
     }
 
     private static SuiteRegistration? ReadLauncherRegistration(RegistryKey root, InstallScope scope)
@@ -244,12 +246,13 @@ internal static class WindowsSettings
         // The active executable may have changed since Programs and Features was registered.
         try
         {
-            var version = FileVersionInfo.GetVersionInfo(Path.Combine(directory, "Launcher.exe"));
+            string executable = Path.Combine(directory, "Launcher.exe");
+            var version = FileVersionInfo.GetVersionInfo(executable);
             if (version.InternalName != "Launcher" || version.FileVersion is null)
                 return null;
             string number = new Version(version.FileMajorPart, version.FileMinorPart,
                 version.FileBuildPart, version.FilePrivatePart).ToString();
-            return new SuiteRegistration("launcher", number, null);
+            return new SuiteRegistration("launcher", number, null, executable);
         }
         catch (FileNotFoundException)
         {
