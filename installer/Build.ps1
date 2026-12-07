@@ -2,8 +2,8 @@
 # <github.com/jdlugosz/Shared-Updater-Client> - © 2026 John Długosz. See LICENSE.txt.
 
 param(
-    [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string] $Version = '1.0.29',
+    [ValidatePattern('\A[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}(?:\.[0-9]{1,5})?\z')]
+    [string] $Version = '1.2.0.0',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',
@@ -21,6 +21,13 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+$parsedVersion = [version]$Version
+if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVersion.Build -gt 65535 -or
+    $parsedVersion.Revision -gt 65535 -or ($parsedVersion.Revision -ge 0 -and $parsedVersion.Build -ne 0)) {
+    throw 'Use major.minor.0.revision for new builds, with Windows Installer version field limits.'
+}
+$msiVersion = if ($parsedVersion.Revision -lt 0) { $parsedVersion.ToString(3) }
+    else { '{0}.{1}.{2}' -f $parsedVersion.Major, $parsedVersion.Minor, $parsedVersion.Revision }
 $BaFunctionsInclude = (Resolve-Path -LiteralPath $BaFunctionsInclude).Path
 $BootstrapperInclude = (Resolve-Path -LiteralPath $BootstrapperInclude).Path
 function Resolve-VerificationCertificate {
@@ -151,7 +158,7 @@ try {
     # Preserve the upgrade family for the 1.0.0 Just me test package.
     Invoke-BuildTool $Wix ($wixBuild + @(
         '-d', 'UpgradeCode={BB8D5AD4-FD25-4BFB-8ECF-D206C779D928}',
-        '-d', "Version=$Version", '-d', "PublishDir=$publishDir", '-d', "RuntimeVersion=$minimumVersion",
+        '-d', "Version=$Version", '-d', "MsiVersion=$msiVersion", '-d', "PublishDir=$publishDir", '-d', "RuntimeVersion=$minimumVersion",
         '-d', "IdentityActionPath=$(Join-Path $PSScriptRoot $identityDll)", '-o', $msi, $msiSource))
     if ($SignArtifact) {
         $null = Invoke-ArtifactSigning $msi

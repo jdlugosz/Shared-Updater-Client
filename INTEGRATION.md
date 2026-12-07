@@ -86,6 +86,9 @@ ordinary desktop user's context. The conventional locations are
 | `Dlugosz launcher --review-reminder --scope <scope>` | Launcher-only offline reminder when due |
 
 Publisher and suite arguments are case-insensitive ASCII. The supported publisher is `Dlugosz`. Pass `user` or `machine` literally.
+
+Existing Launcher builds can continue to pass the suite-only `launcher`
+command when the installed Client is upgraded. New callers pass both IDs.
 For a scoped Launcher manual check, an outstanding review opens first. Choose
 **More options** in that review to open the catalog.
 For placement, pass the HWND and owning PID as nonzero decimal integers. The

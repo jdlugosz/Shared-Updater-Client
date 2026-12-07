@@ -443,11 +443,12 @@ internal static class Program
         invocation = new(default, manual, null, null, resuming);
         if (resuming)
             args = args[1..];
-        // A worker copied by the previous installed Client can still resume its original command.
-        bool legacyResume = resuming && args.Length > 0 && (args.Length == 1 || args[1].StartsWith("--", StringComparison.Ordinal));
-        int identityLength = legacyResume ? 1 : 2;
+        // Existing Launcher builds and workers from older Clients still send a suite-only command.
+        bool legacy = args.Length > 0 && (resuming || args[0].Equals("launcher", StringComparison.OrdinalIgnoreCase)) &&
+            (args.Length == 1 || args[1].StartsWith("--", StringComparison.Ordinal));
+        int identityLength = legacy ? 1 : 2;
         if (args.Length < identityLength ||
-            !SuiteIdentity.TryRead(legacyResume ? SuiteIdentity.Dlugosz : args[0], args[identityLength - 1], out var identity))
+            !SuiteIdentity.TryRead(legacy ? SuiteIdentity.Dlugosz : args[0], args[identityLength - 1], out var identity))
             return false;
         InstallScope? scope = null;
         BrowserAnchor? anchor = null;

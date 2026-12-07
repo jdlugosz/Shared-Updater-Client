@@ -5,7 +5,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:netfx="http://wixtoolset.org/schemas/v4/wxs/netfx">
   <Package Name="Shared Updater Client" Manufacturer="Długosz" Language="1033" Codepage="1250"
-           Version="$(var.Version)" UpgradeCode="$(var.UpgradeCode)" Scope="perUserOrMachine"
+           Version="$(var.MsiVersion)" UpgradeCode="$(var.UpgradeCode)" Scope="perUserOrMachine"
            InstallerVersion="500" Compressed="yes">
     <SummaryInformation Codepage="1250" />
     <MediaTemplate EmbedCab="yes" />

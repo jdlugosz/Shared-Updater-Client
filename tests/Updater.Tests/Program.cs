@@ -437,6 +437,14 @@ static void CheckArguments()
     Require(SharedUpdater.Program.TryReadArguments(["dlugosz", "Launcher", "--scope", "user"], out request) &&
         request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, false, InstallScope.User, null, false),
         "Automatic invocation keeps the suite and scope.");
+    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--scope", "user"], out request) &&
+        request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, false, InstallScope.User, null, false),
+        "Existing Launcher builds can start automatic checks after a Client upgrade.");
+    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "--check", "--scope", "machine", "--anchor", "123", "456"], out request) &&
+        request == new SharedUpdater.Program.Invocation(SuiteIdentity.Launcher, true, InstallScope.Machine, anchor, false),
+        "Existing Launcher builds can still open and anchor the catalog.");
+    Require(SharedUpdater.Program.TryReadArguments(["Launcher", "pulsedeck"], out request) &&
+        request.Identity == new SuiteIdentity("launcher", "pulsedeck"), "An explicit publisher is preserved.");
     foreach (bool manual in new[] { false, true })
     {
         var about = manual ? (BrowserAnchor?)anchor : null;
@@ -455,7 +463,7 @@ static void CheckArguments()
         SharedUpdater.Program.UnsupportedPublisher, "A valid unknown publisher has its own process exit code.");
 
     foreach (var args in new string[][] {
-        ["Launcher"], ["Launcher", "--check"], ["Długosz", "launcher"], ["1sam", "launcher"],
+        ["Dlugosz"], ["theater-clock", "--check"], ["Długosz", "launcher"], ["1sam", "launcher"],
         ["dlugosz", "Launcher", "--anchor", "123", "456"],
         ["dlugosz", "Launcher", "--check", "--anchor", "123"],
         ["dlugosz", "Launcher", "--check", "--anchor", "0", "456"],
