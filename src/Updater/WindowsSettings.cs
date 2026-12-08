@@ -334,6 +334,14 @@ internal static class WindowsSettings
         string? artwork = ReadRegisteredArtwork(registration);
         if (artwork is null && identity.IsLauncher && ReadLauncherInstallationDirectory(root, scope) is { } directory)
             artwork = Path.Combine(directory, "Launcher.exe");
+        if (identity.IsLauncher && ReadText(registration, "ExecutableFileVersion") is { } recordedFileVersion)
+        {
+            var active = artwork is null ? null : ReadLauncherVersionInfo(artwork, "Launcher");
+            if (active is null)
+                return null;
+            if (ReadFileVersion(active).ToString() != recordedFileVersion)
+                return RecoverLauncherRegistration(artwork!, active);
+        }
         return new SuiteRegistration(package, version, build, artwork);
     }
 
@@ -361,21 +369,55 @@ internal static class WindowsSettings
         if (directory is null)
             return null;
 
-        // The active executable may have changed since Programs and Features was registered.
+        string executable = Path.Combine(directory, "Launcher.exe");
+        var version = ReadLauncherVersionInfo(executable, "Launcher");
+        return version is null ? null : RecoverLauncherRegistration(executable, version);
+    }
+
+    private static SuiteRegistration RecoverLauncherRegistration(string executable, FileVersionInfo active)
+    {
+        string directory = Path.GetDirectoryName(executable)!;
+        if (LauncherUpdateReceiptReader.ReadInstalledPackage(directory) is { } recovered)
+            return recovered;
+
+        // Older Launcher builds only stamped the product series. Their active
+        // Launcher.exe file version was the package version.
+        Version newest = ReadOriginPackageVersion(active) ?? ReadFileVersion(active);
+        foreach (var (file, component) in new[]
+        {
+            ("LauncherDrop.exe", "LauncherDrop"),
+            ("LauncherSvgExtractor.exe", "LauncherSvgExtractor.exe"),
+            ("LauncherIconBrowser.exe", "LauncherIconBrowser"),
+            ("Launcher Setup.exe", "LauncherSetup")
+        })
+        {
+            var metadata = ReadLauncherVersionInfo(Path.Combine(directory, file), component);
+            if (metadata is not null && ReadOriginPackageVersion(metadata) is { } origin && origin > newest)
+                newest = origin;
+        }
+        return new SuiteRegistration("launcher", newest.ToString(), null, executable);
+    }
+
+    private static FileVersionInfo? ReadLauncherVersionInfo(string file, string component)
+    {
         try
         {
-            string executable = Path.Combine(directory, "Launcher.exe");
-            var version = FileVersionInfo.GetVersionInfo(executable);
-            if (version.InternalName != "Launcher" || version.FileVersion is null)
+            if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                 return null;
-            string number = new Version(version.FileMajorPart, version.FileMinorPart,
-                version.FileBuildPart, version.FilePrivatePart).ToString();
-            return new SuiteRegistration("launcher", number, null, executable);
+            var metadata = FileVersionInfo.GetVersionInfo(file);
+            return metadata.InternalName == component && metadata.FileVersion is not null ? metadata : null;
         }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static Version ReadFileVersion(FileVersionInfo metadata) =>
+        new(metadata.FileMajorPart, metadata.FileMinorPart, metadata.FileBuildPart, metadata.FilePrivatePart);
+
+    private static Version? ReadOriginPackageVersion(FileVersionInfo metadata)
+    {
+        var fixedVersion = new Version(metadata.ProductMajorPart, metadata.ProductMinorPart,
+            metadata.ProductBuildPart, metadata.ProductPrivatePart);
+        return Version.TryParse(metadata.ProductVersion, out var textVersion) && textVersion == fixedVersion ? fixedVersion : null;
     }
 
     private static string? ReadLauncherInstallationDirectory(RegistryKey root, InstallScope scope)

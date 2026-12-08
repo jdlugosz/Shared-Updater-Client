@@ -996,7 +996,7 @@ internal sealed class PackageBrowser : Form
         status.Set($"Follow {feed.Title} Setup to install the update.");
         var attempt = await setup.RunAsync(applicationScope);
         startupPlan = attempt?.Startup;
-        setupReview = await Task.Run(() => LauncherRecovery.FindCommittedSetup(attempt));
+        setupReview = await Task.Run(() => setup.CompleteLauncherSetup(requestingSuite, attempt));
         if (setupReview is not null || startupPlan is not null)
             closeAfterTransfer = true;
         status.Set($"{feed.Title} Setup closed.");

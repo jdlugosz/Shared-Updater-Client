@@ -42,6 +42,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Review status and reminder commands require an explicit Launcher scope", () => RunSync(CheckReviewArguments)),
     ("Launcher recovery checks the registration scope, directory, and owner", () => RunSync(CheckRecoveryRegistration)),
     ("Launcher recovery validates the installer receipt and active executable", () => RunSync(CheckRecoveryReceipt)),
+    ("Launcher retains the current installer ZIP and its actual predecessor", () => RunSync(CheckLauncherArchiveCache)),
     ("Quick rollback requires exact companion and executable evidence before and after maintenance", () => RunSync(LauncherQuickRollbackTests.CheckEvidence)),
     ("Launcher recovery keeps only the verified transaction for this Windows account", () => RunSync(CheckRecoveryReview)),
     ("Review reminders follow the exact receipt and use a 24-hour deadline", () => RunSync(CheckReviewReminder)),
@@ -606,6 +607,18 @@ static void CheckRecoveryReceipt()
         Require(LauncherUpdateReceiptReader.Read(target) is null, "A missing manifest is an unavailable receipt.");
         File.WriteAllText(manifest, valid);
         File.WriteAllBytes(active, currentBytes);
+        Require(LauncherUpdateReceiptReader.ReadInstalledPackage(folder.FullName) is null,
+            "An old manifest provides no independent package version.");
+        string packageRecord = valid[..^1] + ",\"PackageVersion\":\"1.2.0.3\",\"PackageBuild\":\"launcher-release-1-2-0-3\"}";
+        File.WriteAllText(manifest, packageRecord);
+        Require(LauncherUpdateReceiptReader.ReadInstalledPackage(folder.FullName) ==
+            new SuiteRegistration("launcher", "1.2.0.3", "launcher-release-1-2-0-3", active),
+            "Recover the package version and build even when the active executable keeps its original bytes.");
+        File.WriteAllBytes(active, previousBytes);
+        Require(LauncherUpdateReceiptReader.ReadInstalledPackage(folder.FullName) is null,
+            "A package record with a different active executable is stale.");
+        File.WriteAllBytes(active, currentBytes);
+        File.WriteAllText(manifest, valid);
         var receipt = LauncherUpdateReceiptReader.Read(target);
         Require(receipt is { ActiveState: LauncherActiveState.MatchesReceipt, ArchiveHistory: null } &&
             receipt.TransactionId == Guid.ParseExact(transaction, "N") &&
@@ -621,6 +634,14 @@ static void CheckRecoveryReceipt()
         string WithHistory(object history) => valid[..^1] + ",\"ArchiveHistory\":" + JsonSerializer.Serialize(history) + "}";
         string WithArchives(LauncherArchiveIdentity current, LauncherArchiveIdentity previous, string transactionId = transaction) =>
             WithHistory(new { SchemaVersion = 1, TransactionId = transactionId, Current = current, Previous = previous });
+
+        var attempt = new ProductInstaller.SetupAttempt(Guid.ParseExact(transaction, "N"), currentVersion,
+            currentHash, currentArchive.Build, Archive: currentArchive);
+        File.WriteAllText(manifest, WithHistory(new { SchemaVersion = 1, Current = currentArchive })[..^1] +
+            ",\"SetupTransaction\":\"" + transaction + "\"}");
+        Require(LauncherUpdateReceiptReader.MatchesInstalledArchive(target, attempt) &&
+            !LauncherUpdateReceiptReader.MatchesInstalledArchive(target, attempt with { TransactionId = Guid.NewGuid() }),
+            "A successful fresh Setup can bind the downloaded archive, while a canceled or different transaction cannot.");
 
         File.WriteAllText(manifest, WithArchives(currentArchive, previousArchive));
         Require(LauncherUpdateReceiptReader.Read(target) ==
@@ -691,6 +712,48 @@ static void CheckRecoveryReceipt()
     {
         folder.Delete(recursive: true);
     }
+}
+
+static void CheckLauncherArchiveCache()
+{
+    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    string? root = local.Length == 0 ? null : Path.Combine(local, "Długosz", "Updater", "Archives");
+    Require(LauncherArchiveCache.DirectoryFor(SuiteIdentity.Launcher) == (root is null ? null :
+        Path.Combine(root, "dlugosz", "launcher")),
+        "Launcher has one cache under its publisher and suite in the Windows account.");
+    Require(LauncherArchiveCache.DirectoryFor(new("Sam", "PulseDeck")) == (root is null ? null :
+        Path.Combine(root, "sam", "pulsedeck")) &&
+        LauncherArchiveCache.DirectoryFor(new("sam", "../launcher")) is null &&
+        LauncherArchiveCache.DirectoryFor(new("sam", "nul")) is null,
+        "Cache paths use canonical publisher and suite IDs and reject unsafe Windows directory names.");
+
+    var folder = Directory.CreateTempSubdirectory("Dlugosz-Updater-ArchiveCache-");
+    try
+    {
+        var source = new LauncherSignedArchive(Path.Combine(folder.FullName, "source.zip"), Path.Combine(folder.FullName, "source.sig"));
+        string cache = Path.Combine(folder.FullName, "cache");
+        LauncherArchiveIdentity Retain(byte payload, LauncherArchiveIdentity? previous = null)
+        {
+            byte[] archive = [payload];
+            var identity = new LauncherArchiveIdentity($"launcher-test-{payload}", "windows-x64", archive.Length,
+                Convert.ToHexString(SHA256.HashData(archive)));
+            File.WriteAllBytes(source.Zip, archive);
+            File.WriteAllBytes(source.Signature, [(byte)(payload + 10)]);
+            LauncherArchiveCache.Remember(cache, identity, source, previous);
+            return identity;
+        }
+        var first = Retain(1);
+        var rejected = Retain(2, first);
+        var current = Retain(3, first);
+        Require(LauncherArchiveCache.Find(cache, rejected) is null &&
+            LauncherArchiveCache.Find(cache, first) is not null &&
+            LauncherArchiveCache.Find(cache, current) is { } saved &&
+            File.ReadAllBytes(saved.Zip).SequenceEqual(new byte[] { 3 }) &&
+            File.ReadAllBytes(saved.Signature).SequenceEqual(new byte[] { 13 }) &&
+            Directory.GetDirectories(cache).Length == 2,
+            "After a revert and another upgrade, retain the actual predecessor and the new ZIP and signature.");
+    }
+    finally { folder.Delete(recursive: true); }
 }
 
 static void CheckRecoveryReview()

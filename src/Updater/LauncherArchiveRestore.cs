@@ -69,8 +69,8 @@ internal static class LauncherArchiveRestore
             var work = Directory.CreateTempSubdirectory("Dlugosz-Updater-ReleaseCleanup-");
             try
             {
-                var current = DownloadAsync(pair.Current, "current", work, transport, deadline.Token).GetAwaiter().GetResult();
-                var previous = DownloadAsync(pair.Previous, "previous", work, transport, deadline.Token).GetAwaiter().GetResult();
+                var current = PrepareArchiveAsync(pair.Current, "current", work, transport, deadline.Token).GetAwaiter().GetResult();
+                var previous = PrepareArchiveAsync(pair.Previous, "previous", work, transport, deadline.Token).GetAwaiter().GetResult();
                 var command = LauncherRollback.MaintenanceCommand(receipt.Target, "CleanupAcceptedRelease");
                 LauncherRollback.AddArchiveArguments(command, receipt.TransactionId, new(current, previous));
                 using var maintenance = Process.Start(command);
@@ -125,25 +125,47 @@ internal static class LauncherArchiveRestore
         var work = Directory.CreateTempSubdirectory("Dlugosz-Updater-Revert-");
         try
         {
-            var installed = await DownloadAsync(current, "current", work, transport, cancellationToken);
-            var restored = await DownloadAsync(previous, "previous", work, transport, cancellationToken);
+            var installed = await PrepareArchiveAsync(current, "current", work, transport, cancellationToken);
+            var restored = await PrepareArchiveAsync(previous, "previous", work, transport, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             beforeMaintenance();
             return await Task.Run(() =>
             {
                 bool success = LauncherRollback.TryRun(receipt, suiteLockHeld: true, new(installed, restored),
                     out string notice, out _);
+                if (success)
+                    LauncherArchiveCache.Remember(LauncherArchiveCache.DirectoryFor(SuiteIdentity.Launcher),
+                        history.Previous, restored, history.Current);
                 return (success, notice);
             });
         }
         finally { ProductInstaller.DeleteWorkDirectory(work); }
     }
 
-    private static async Task<LauncherSignedArchive> DownloadAsync(Artifact artifact, string name, DirectoryInfo work,
+    private static async Task<LauncherSignedArchive> PrepareArchiveAsync(Artifact artifact, string name, DirectoryInfo work,
         UpdateTransport transport, CancellationToken cancellationToken)
     {
         var files = new LauncherSignedArchive(Path.Combine(work.FullName, name + ".zip"),
             Path.Combine(work.FullName, name + ".sig"));
+        string? cache = LauncherArchiveCache.DirectoryFor(SuiteIdentity.Launcher);
+        if (LauncherArchiveCache.Find(cache, LauncherArchiveIdentity.FromArtifact(artifact)) is { } cached)
+        {
+            try
+            {
+                using var source = File.OpenRead(cached.Zip);
+                byte[] cachedSignature = await LauncherArchiveSignature.VerifyCachedAsync(artifact, source, cached.Signature,
+                    cancellationToken).ConfigureAwait(false);
+                using (var copy = File.Create(files.Zip))
+                    await source.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+                await File.WriteAllBytesAsync(files.Signature, cachedSignature, cancellationToken).ConfigureAwait(false);
+                return files;
+            }
+            catch (Exception error) when (LauncherArchiveCache.IsCacheFailure(error) || error is UpdateException or CryptographicException)
+            {
+                File.Delete(files.Zip);
+                File.Delete(files.Signature);
+            }
+        }
         await transport.DownloadAsync(artifact, files.Zip, cancellationToken).ConfigureAwait(false);
         using var zip = File.Open(files.Zip, FileMode.Open, FileAccess.Read, FileShare.Read);
         byte[] signature = await LauncherArchiveSignature.VerifyAsync(transport, artifact, zip, cancellationToken).ConfigureAwait(false);

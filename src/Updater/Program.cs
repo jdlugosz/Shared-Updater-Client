@@ -365,7 +365,7 @@ internal static class Program
             (ProductInstaller.RequiresScope(upgrade) || WindowsSettings.CanOpenLauncherSetupAutomatically(scope));
         var presentation = ChooseUpdatePresentation(manual, upgrade, canOpenSetup, pendingReview);
         if (presentation == UpdatePresentation.ProductSetup)
-            return OpenProductSetup(transport, upgrade!, scope, UpdaterWindowTitle.ForFeed(feed));
+            return OpenProductSetup(identity, transport, upgrade!, scope, UpdaterWindowTitle.ForFeed(feed));
         if (presentation == UpdatePresentation.PackageList)
         {
             var browser = PackageBrowser.Show(identity, feed, transport, settings, anchor, scope,
@@ -385,7 +385,8 @@ internal static class Program
         return canOpenSetup ? UpdatePresentation.ProductSetup : UpdatePresentation.PackageList;
     }
 
-    private static CheckResult OpenProductSetup(UpdateTransport transport, Artifact upgrade, InstallScope? scope, string caption)
+    private static CheckResult OpenProductSetup(SuiteIdentity identity, UpdateTransport transport, Artifact upgrade,
+        InstallScope? scope, string caption)
     {
         try
         {
@@ -393,7 +394,7 @@ internal static class Program
                 .GetAwaiter().GetResult();
             // Start the interactive installer on the Updater's STA thread.
             var attempt = setup.RunAsync(scope).GetAwaiter().GetResult();
-            return new(0, SetupReview: LauncherRecovery.FindCommittedSetup(attempt), AutomaticSetup: true, StartupPlan: attempt?.Startup);
+            return new(0, SetupReview: setup.CompleteLauncherSetup(identity, attempt), AutomaticSetup: true, StartupPlan: attempt?.Startup);
         }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223)
         {

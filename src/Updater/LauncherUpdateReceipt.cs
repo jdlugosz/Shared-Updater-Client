@@ -214,13 +214,70 @@ internal static class LauncherUpdateReceiptReader
         for (int index = 0; index < parts.Length; index++)
         {
             var part = parts[index];
-            if (!ProductInstaller.SafePathComponent(part))
+            if (!WindowsPath.IsSafeComponent(part))
                 return null;
             directory = Path.Combine(directory, part);
             if (index < parts.Length - 1 && !IsRegularDirectory(directory))
                 return null;
         }
         return directory;
+    }
+
+    internal static bool MatchesInstalledArchive(LauncherRegisteredTarget target, ProductInstaller.SetupAttempt attempt)
+    {
+        if (attempt.Archive is not { IsValid: true } expected ||
+            !TryNormalizeDirectory(target.Directory, out var directory))
+            return false;
+        try
+        {
+            using var document = ReadManifest(directory);
+            if (document is null)
+                return false;
+            var manifest = document.RootElement;
+            return ManifestMatchesInstallation(manifest, target) &&
+                GetString(manifest, "SetupTransaction") == attempt.TransactionId.ToString("N") &&
+                manifest.TryGetProperty("ArchiveHistory", out var history) && UniqueProperties(history) && IsSchemaOne(history) &&
+                ReadArchiveIdentity(history, "Current") == expected &&
+                InspectExecutable(Path.Combine(directory, ActiveName), attempt.Sha256) == LauncherActiveState.MatchesReceipt;
+        }
+        catch (Exception error) when (IsReadFailure(error) || error is JsonException) { return false; }
+    }
+
+    internal static SuiteRegistration? ReadInstalledPackage(string installDirectory)
+    {
+        if (!TryNormalizeDirectory(installDirectory, out var directory))
+            return null;
+        try
+        {
+            using var document = ReadManifest(directory);
+            if (document is null)
+                return null;
+            var manifest = document.RootElement;
+            if (!UniqueProperties(manifest) || !IsSchemaOne(manifest) ||
+                GetString(manifest, "PackageVersion") is not string label ||
+                !TryReadVersion(label, out var version) || version.ToString() != label ||
+                !manifest.TryGetProperty("Files", out var files) || files.ValueKind != JsonValueKind.Array)
+                return null;
+
+            string executable = Path.Combine(directory, ActiveName);
+            string? hash = null;
+            foreach (var file in files.EnumerateArray())
+            {
+                if (!UniqueProperties(file) || GetString(file, "RelativePath") is not string path)
+                    return null;
+                if (!path.Equals(ActiveName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (hash is not null || GetString(file, "Sha256") is not string sha256 || !IsSha256(sha256))
+                    return null;
+                hash = sha256;
+            }
+            if (hash is null || InspectExecutable(executable, hash) != LauncherActiveState.MatchesReceipt)
+                return null;
+            string? build = GetString(manifest, "PackageBuild");
+            return new SuiteRegistration("launcher", label,
+                build is not null && Protocol.IsIdentifier(build) ? build : null, executable);
+        }
+        catch (Exception error) when (IsReadFailure(error)) { return null; }
     }
 
     private static JsonDocument? ReadManifest(string directory)

@@ -57,6 +57,8 @@ Choose **Browse packages…** to check the update server for a registered instal
 
 **Keep this version** records a decision for the verified update and the current Windows account, including when Launcher was installed for all users, then closes recovery. **Review later** leaves the decision pending. Review shows the installation time in Windows local time. **Revert to …** can restore a verified retained executable offline or offer the signed previous archive in the catalog. The [recovery reference](DESIGN.md#launcher-recovery) describes the evidence required for each path.
 
+The verified Launcher installer ZIP and detached signature are kept under `%LOCALAPPDATA%\Długosz\Updater\Archives\dlugosz\launcher`. Standalone Setup can retain them when the original ZIP and signature are beside the extracted download. Just me and All users installations share the current package and up to one predecessor in the Windows account's cache. Catalog Revert verifies and reuses matching copies and downloads any missing copy.
+
 **About → Check now** on a registered Launcher installation opens its pending review before checking the feed. Choose **More options** to open the catalog. Dismissing the catalog returns to the pending review for that installation. If you upgrade the Updater Client from the catalog, Setup runs after the Updater exits and the resumed catalog displays the result before returning to review.
 
 While a decision is pending, automatic checks still fetch the feed and can update the Updater Client. They pause automatic Launcher installation for the copy under review.

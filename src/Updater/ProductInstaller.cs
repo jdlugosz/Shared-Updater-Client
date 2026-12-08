@@ -18,7 +18,6 @@ internal static class ProductInstaller
     internal const int MaximumArchiveBytes = 64 * 1024 * 1024;
     private const int MaximumExpandedBytes = 256 * 1024 * 1024;
     private const int MaximumEntries = 1024;
-    private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
 
     internal sealed record SetupAttempt(Guid TransactionId, string Version, string Sha256, string? BuildId = null,
         LauncherStartupPlan? Startup = null, LauncherArchiveIdentity? Archive = null);
@@ -147,6 +146,30 @@ internal static class ProductInstaller
         }
 
         public void Dispose() => DeleteWorkDirectory(work);
+
+        internal LauncherUpdateReceipt? CompleteLauncherSetup(SuiteIdentity suite, SetupAttempt? attempt)
+        {
+            var receipt = LauncherRecovery.FindCommittedSetup(attempt);
+            if (attempt?.Archive is not { IsValid: true } identity)
+                return receipt;
+
+            bool committed = receipt is not null;
+            if (!committed)
+            {
+                try
+                {
+                    committed = Enum.GetValues<InstallScope>().Count(candidate =>
+                        LauncherUpdateReceiptReader.ReadRegisteredTarget(candidate) is { } target &&
+                        LauncherUpdateReceiptReader.MatchesInstalledArchive(target, attempt)) == 1;
+                }
+                catch (Exception error) when (LauncherArchiveCache.IsCacheFailure(error)) { }
+            }
+            if (committed)
+                LauncherArchiveCache.Remember(LauncherArchiveCache.DirectoryFor(suite), identity,
+                    new(Path.Combine(work.FullName, "package.zip"), Path.Combine(work.FullName, "package.sig")),
+                    receipt?.ArchiveHistory?.Previous);
+            return receipt;
+        }
     }
 
     internal static async Task ExtractAsync(Stream verifiedArchive, Artifact artifact, string stagingDirectory,
@@ -178,7 +201,7 @@ internal static class ProductInstaller
             string name = directory ? entry.FullName[..^1] : entry.FullName;
             bool expected = name.StartsWith(prefix, StringComparison.Ordinal) ||
                 (directory ? name == package : name is EntryPoint or "Portable.txt");
-            if (!expected || name.Split('/').Any(part => !SafePathComponent(part)) ||
+            if (!expected || name.Split('/').Any(part => !WindowsPath.IsSafeComponent(part)) ||
                 !RegularEntry(entry, directory) || !files.TryAdd(name, (entry, directory)))
                 throw new InvalidDataException("The package contains an invalid or duplicate entry.");
 
@@ -242,16 +265,6 @@ internal static class ProductInstaller
         text.Length <= 23 && text.All(character => char.IsAsciiDigit(character) || character == '.') &&
         Version.TryParse(text, out var version) && version.Major <= ushort.MaxValue &&
         version.Minor <= ushort.MaxValue && version.Build <= ushort.MaxValue && version.Revision <= ushort.MaxValue;
-
-    internal static bool SafePathComponent(string name)
-    {
-        if (name.Length == 0 || name[^1] is '.' or ' ' || name.IndexOfAny(InvalidNameCharacters) >= 0)
-            return false;
-        string device = name.Split('.', 2)[0].TrimEnd().ToUpperInvariant();
-        return device is not ("CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" or "CLOCK$") &&
-            !(device.Length == 4 && (device.StartsWith("COM", StringComparison.Ordinal) ||
-                device.StartsWith("LPT", StringComparison.Ordinal)) && "0123456789¹²³".Contains(device[3]));
-    }
 
     private static bool RegularEntry(ZipArchiveEntry entry, bool directory)
     {
