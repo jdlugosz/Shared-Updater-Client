@@ -12,6 +12,7 @@ namespace SharedUpdater;
 internal static class ProductInstaller
 {
     internal const string ScopedSetupCapability = "scoped-product-setup";
+    internal const string LauncherPackageCapability = "launcher-package-version";
     private const string EntryPoint = "Install.cmd";
     private const string TransactionMarker = ".launcher-updater-transaction";
     private const string ArchiveMarker = ".launcher-updater-archive.json";
@@ -25,14 +26,17 @@ internal static class ProductInstaller
     internal static bool RequiresScope(Artifact artifact) =>
         artifact.Requirements.Count == 1 && artifact.Requirements[0] == ScopedSetupCapability;
 
-    private static bool UsesLegacyLauncherLayout(Artifact artifact) =>
-        artifact.Package == "launcher" && artifact.Requirements.Count == 0;
+    private static bool HasNumberedLauncherPackage(Artifact artifact) =>
+        artifact.Requirements is [LauncherPackageCapability];
+
+    private static bool UsesLauncherLayout(Artifact artifact) =>
+        artifact.Package == "launcher" && (artifact.Requirements.Count == 0 || HasNumberedLauncherPackage(artifact));
 
     internal static bool Supports(string suite, Artifact artifact) =>
         Protocol.IsIdentifier(suite, suite: true) && suite != UpdatePolicy.UpdaterPackage &&
         artifact.Package == suite && artifact.Kind == "installer" &&
         artifact.Platform == "windows-x64" && UpdatePolicy.NativePlatform == "windows-x64" &&
-        (UsesLegacyLauncherLayout(artifact) || RequiresScope(artifact)) &&
+        (UsesLauncherLayout(artifact) || RequiresScope(artifact)) &&
         artifact.Size is > 0 and <= MaximumArchiveBytes &&
         Protocol.IsHttpsUri(artifact.DownloadUri) &&
         artifact.DownloadUri.AbsolutePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
@@ -56,15 +60,14 @@ internal static class ProductInstaller
             using (var archive = File.Open(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 byte[] signature = await LauncherArchiveSignature.VerifyAsync(transport, artifact, archive, cancellationToken).ConfigureAwait(false);
-                if (UsesLegacyLauncherLayout(artifact))
+                if (UsesLauncherLayout(artifact))
                     await File.WriteAllBytesAsync(Path.Combine(work.FullName, "package.sig"), signature, cancellationToken).ConfigureAwait(false);
                 await ExtractAsync(archive, artifact, payload.FullName, cancellationToken).ConfigureAwait(false);
             }
             string? executableHash = null;
-            if (UsesLegacyLauncherLayout(artifact))
+            if (UsesLauncherLayout(artifact))
             {
-                string versionedExecutable = Path.Combine(payload.FullName, PackageDirectoryName(artifact),
-                    $"Launcher-R{artifact.Version}.exe");
+                string versionedExecutable = ReadLauncherPackageExecutable(artifact, payload.FullName);
                 if (File.Exists(versionedExecutable))
                 {
                     await using var executable = File.OpenRead(versionedExecutable);
@@ -79,6 +82,43 @@ internal static class ProductInstaller
         {
             DeleteWorkDirectory(work);
             throw;
+        }
+    }
+
+    // The caller has authenticated the ZIP and extracted it in a private
+    // directory. The catalog names the package, and the manifest names its EXE.
+    internal static string ReadLauncherPackageExecutable(Artifact artifact, string payload)
+    {
+        string directory = Path.Combine(payload, PackageDirectoryName(artifact));
+        string manifest = Path.Combine(directory, "Launcher.package.json");
+        if (!File.Exists(manifest) && !HasNumberedLauncherPackage(artifact))
+            return Path.Combine(directory, $"Launcher-R{artifact.Version}.exe");
+
+        try
+        {
+            using var source = File.OpenRead(manifest);
+            if (source.Length is <= 0 or > 4096)
+                throw new InvalidDataException("The Launcher package identity has an invalid size.");
+            using var document = JsonDocument.Parse(source, new JsonDocumentOptions { MaxDepth = 2 });
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 6 ||
+                !root.TryGetProperty("SchemaVersion", out var schema) || schema.ValueKind != JsonValueKind.Number ||
+                !schema.TryGetInt32(out int revision) || revision != 1 || Text("Package") != "launcher" ||
+                Text("Build") != artifact.Build || Text("Distribution") is not ("Release" or "Beta" or "Prerelease" or "Special") ||
+                Text("Version") is not { } package || !UpdatePolicy.TryReadNumericVersion(package, out var packageVersion) ||
+                package != packageVersion.ToString() || !UpdatePolicy.TryReadNumericVersion(artifact.Version, out var catalogVersion) ||
+                packageVersion != catalogVersion || Text("Executable") is not { } name ||
+                !name.StartsWith("Launcher-R", StringComparison.Ordinal) || !name.EndsWith(".exe", StringComparison.Ordinal) ||
+                !SafeVersion(name[10..^4]) || !File.Exists(Path.Combine(directory, name)))
+                throw new InvalidDataException("The Launcher package identity disagrees with the signed catalog or payload.");
+            return Path.Combine(directory, name);
+
+            string? Text(string key) => root.TryGetProperty(key, out var member) && member.ValueKind == JsonValueKind.String
+                ? member.GetString() : null;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or JsonException)
+        {
+            throw new InvalidDataException("The numbered Launcher package requires a valid identity manifest.", error);
         }
     }
 
@@ -175,7 +215,7 @@ internal static class ProductInstaller
     internal static async Task ExtractAsync(Stream verifiedArchive, Artifact artifact, string stagingDirectory,
         CancellationToken cancellationToken)
     {
-        if ((!UsesLegacyLauncherLayout(artifact) && !RequiresScope(artifact)) ||
+        if ((!UsesLauncherLayout(artifact) && !RequiresScope(artifact)) ||
             !Protocol.IsIdentifier(artifact.Package, suite: true) || !SafeVersion(artifact.Version) || !verifiedArchive.CanSeek ||
             verifiedArchive.Length is <= 0 or > MaximumArchiveBytes)
             throw new InvalidDataException("The package is not a supported installer ZIP archive.");
@@ -191,7 +231,7 @@ internal static class ProductInstaller
 
         string package = PackageDirectoryName(artifact);
         string prefix = package + "/";
-        string? nativeLauncherSetup = UsesLegacyLauncherLayout(artifact) ? prefix + "Launcher Setup.exe" : null;
+        string? nativeLauncherSetup = UsesLauncherLayout(artifact) ? prefix + "Launcher Setup.exe" : null;
         var files = new Dictionary<string, (ZipArchiveEntry Entry, bool Directory)>(StringComparer.OrdinalIgnoreCase);
         long remaining = MaximumExpandedBytes;
         foreach (var entry in archive.Entries)
@@ -238,7 +278,7 @@ internal static class ProductInstaller
     }
 
     private static string PackageDirectoryName(Artifact artifact) =>
-        $"{(UsesLegacyLauncherLayout(artifact) ? "Launcher" : artifact.Package)}-R{artifact.Version}-windows-x64";
+        $"{(UsesLauncherLayout(artifact) ? "Launcher" : artifact.Package)}-R{artifact.Version}-windows-x64";
 
     private static async Task ExtractFileAsync(ZipArchiveEntry entry, string destination, byte[] buffer,
         CancellationToken cancellationToken)

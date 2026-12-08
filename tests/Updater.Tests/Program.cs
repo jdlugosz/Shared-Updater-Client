@@ -62,6 +62,7 @@ var cases = new (string Name, Func<Task> Run)[]
     ("Verified download preserves Windows Internet origin", VerifyDownloadAsync),
     ("Verified download history matches the exact artifact bytes across sessions", () => RunSync(CheckDownloadHistory)),
     ("Install authenticates and extracts a Launcher ZIP", VerifyInstallerArchiveAsync),
+    ("Launcher package identity selects the pinned executable independently of the catalog version", () => RunSync(CheckNumberedLauncherPackage)),
     ("Launcher archives accept either pinned signer regardless of track", VerifyArchiveSignersAsync),
     ("An opted-in product uses its own scoped installer and archive layout", VerifyScopedProductArchiveAsync),
     ("Product Setup passes scope and exit status without allocating a console", VerifyInstallerConsoleAsync),
@@ -1373,6 +1374,49 @@ static async Task VerifyArchiveSignersAsync()
         else
             await ThrowsAsync<UpdateException>(() => verification);
         Require(requests == 1, "Verification fetches the detached signature exactly once.");
+    }
+}
+
+static void CheckNumberedLauncherPackage()
+{
+    var workspace = Directory.CreateTempSubdirectory("updater-numbered-package-");
+    string folder = workspace.FullName;
+    try
+    {
+        var artifact = LauncherZipArtifact([1]) with { Version = "1.2.0.3", Build = "launcher-release-1-2-0-3",
+            Requirements = [ProductInstaller.LauncherPackageCapability] };
+        string directory = Directory.CreateDirectory(Path.Combine(folder, "Launcher-R1.2.0.3-windows-x64")).FullName;
+        string manifest = Path.Combine(directory, "Launcher.package.json");
+        string main = Path.Combine(directory, "Launcher-R1.2.0.0.exe");
+        File.WriteAllText(main, "unchanged Launcher fixture");
+        const string identity = """
+            {"SchemaVersion":1,"Package":"launcher","Version":"1.2.0.3","Build":"launcher-release-1-2-0-3",
+             "Executable":"Launcher-R1.2.0.0.exe","Distribution":"Release"}
+            """;
+        File.WriteAllText(manifest, identity);
+        Require(ProductInstaller.ReadLauncherPackageExecutable(artifact, folder) == main,
+            "The verified package can reuse a Launcher executable whose File Version differs from its package version.");
+        Require(ProductInstaller.Supports("launcher", artifact) == (UpdatePolicy.NativePlatform == "windows-x64") &&
+            !ProductInstaller.Supports("launcher", artifact with { Requirements = ["unknown"] }),
+            "The capability is recognized only by clients that support the new Launcher layout.");
+        foreach (var invalid in new[]
+        {
+            identity.Replace("1.2.0.3", "1.2.0.4"), identity.Replace("launcher-release-1-2-0-3", "another-build"),
+            identity.Replace("Launcher-R1.2.0.0.exe", "../Launcher-R1.2.0.0.exe"),
+            identity.Replace("\"Distribution\":\"Release\"", "\"Version\":\"1.2.0.3\"")
+        })
+        {
+            File.WriteAllText(manifest, invalid);
+            Throws<InvalidDataException>(() => ProductInstaller.ReadLauncherPackageExecutable(artifact, folder));
+        }
+        File.Delete(manifest);
+        Throws<InvalidDataException>(() => ProductInstaller.ReadLauncherPackageExecutable(artifact, folder));
+        Require(ProductInstaller.ReadLauncherPackageExecutable(artifact with { Requirements = [] }, folder) ==
+            Path.Combine(directory, "Launcher-R1.2.0.3.exe"), "Historical artifacts retain their original names and fallback.");
+    }
+    finally
+    {
+        workspace.Delete(recursive: true);
     }
 }
 

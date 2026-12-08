@@ -341,6 +341,9 @@ internal static class WindowsSettings
                 return null;
             if (ReadFileVersion(active).ToString() != recordedFileVersion)
                 return RecoverLauncherRegistration(artwork!, active);
+            if (UpdatePolicy.TryReadNumericVersion(version, out var registered) &&
+                ReadNewestLauncherOrigin(artwork!, active) > registered)
+                return RecoverLauncherRegistration(artwork!, active);
         }
         return new SuiteRegistration(package, version, build, artwork);
     }
@@ -377,12 +380,22 @@ internal static class WindowsSettings
     private static SuiteRegistration RecoverLauncherRegistration(string executable, FileVersionInfo active)
     {
         string directory = Path.GetDirectoryName(executable)!;
-        if (LauncherUpdateReceiptReader.ReadInstalledPackage(directory) is { } recovered)
-            return recovered;
-
         // Older Launcher builds only stamped the product series. Their active
         // Launcher.exe file version was the package version.
         Version newest = ReadOriginPackageVersion(active) ?? ReadFileVersion(active);
+        Version origin = ReadNewestLauncherOrigin(executable, active);
+        if (origin > newest)
+            newest = origin;
+        if (LauncherUpdateReceiptReader.ReadInstalledPackage(directory) is { } recovered &&
+            UpdatePolicy.TryReadNumericVersion(recovered.Version, out var installed) && installed >= newest)
+            return recovered;
+        return new SuiteRegistration("launcher", newest.ToString(), null, executable);
+    }
+
+    private static Version ReadNewestLauncherOrigin(string executable, FileVersionInfo active)
+    {
+        string directory = Path.GetDirectoryName(executable)!;
+        Version newest = ReadOriginPackageVersion(active) ?? new Version(0, 0, 0, 0);
         foreach (var (file, component) in new[]
         {
             ("LauncherDrop.exe", "LauncherDrop"),
@@ -395,7 +408,7 @@ internal static class WindowsSettings
             if (metadata is not null && ReadOriginPackageVersion(metadata) is { } origin && origin > newest)
                 newest = origin;
         }
-        return new SuiteRegistration("launcher", newest.ToString(), null, executable);
+        return newest;
     }
 
     private static FileVersionInfo? ReadLauncherVersionInfo(string file, string component)
