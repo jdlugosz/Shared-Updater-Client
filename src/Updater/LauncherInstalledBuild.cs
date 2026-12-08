@@ -27,7 +27,7 @@ internal sealed record LauncherArchiveTransition(LauncherArchiveIdentity Current
 internal sealed record LauncherRevertTarget(string Version, LauncherArchiveIdentity? Archive, LauncherUpdateReceipt? Receipt = null)
 {
     internal static LauncherRevertTarget FromReceipt(LauncherUpdateReceipt receipt) =>
-        new(receipt.Previous.Version, receipt.ArchiveHistory?.Previous ?? LauncherInstalledBuild.ReadPreviousArchive(receipt), receipt);
+        new(receipt.Previous.ArchiveLabel, receipt.ArchiveHistory?.Previous ?? LauncherInstalledBuild.ReadPreviousArchive(receipt), receipt);
 }
 
 // User-local hints from confirmed Updater installs. The archive hint identifies

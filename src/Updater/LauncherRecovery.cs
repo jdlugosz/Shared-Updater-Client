@@ -51,7 +51,7 @@ internal static class LauncherRecovery
         bool Matches(LauncherUpdateReceipt? receipt) =>
             receipt is { ActiveState: LauncherActiveState.MatchesReceipt } &&
             receipt.TransactionId == attempt.TransactionId && receipt.Current.Sha256 == attempt.Sha256 &&
-            UpdatePolicy.TryReadNumericVersion(receipt.Current.Version, out var installed) && installed == version;
+            UpdatePolicy.TryReadNumericVersion(receipt.Current.PackageLabel, out var installed) && installed == version;
 
         bool matchesPersonal = Matches(personal);
         bool matchesMachine = Matches(machine);
@@ -150,7 +150,7 @@ internal static class LauncherRecovery
                 if (!offerRollback || installation.Receipt is not { } eligible)
                     continue;
                 string suffix = multipleReceipts ? $" ({ScopeName(installation.Scope)})" : "";
-                var rollback = new TaskDialogButton($"Revert to {eligible.Previous.Version}…{suffix}");
+                var rollback = new TaskDialogButton($"Revert to {eligible.Previous.PackageLabel}…{suffix}");
                 if (installation.CanQuickRollback)
                     rollbacks.Add(rollback, eligible);
                 else if (browsePrevious is not null && (showReview || LauncherArchiveRestore.CanRestore(eligible)))
@@ -273,7 +273,7 @@ internal static class LauncherRecovery
         var page = new TaskDialogPage
         {
             Caption = UpdaterWindowTitle.Launcher,
-            Heading = $"Revert to Launcher {receipt.Previous.Version}?",
+            Heading = $"Revert to Launcher {receipt.Previous.PackageLabel}?",
             Text = $"{ScopeName(receipt.Target.Scope)}\n{receipt.Target.Directory}\n\n" +
                 "Setup will close any running copies in this installation and restore the previous executable. " +
                 "Your profile and companion files will stay in place.",
@@ -525,7 +525,7 @@ internal static class LauncherRecovery
             false => "Update review pending.",
             null => "Could not read the review decision for this Windows account."
         };
-        return $"{scopeName}\n{receipt.Target.Directory}\nSetup recorded {receipt.Previous.Version} → {receipt.Current.Version} " +
+        return $"{scopeName}\n{receipt.Target.Directory}\nSetup recorded {receipt.Previous.PackageLabel} → {receipt.Current.PackageLabel} " +
             $"on {time} (local time).\n{active}\n{review}";
     }
 

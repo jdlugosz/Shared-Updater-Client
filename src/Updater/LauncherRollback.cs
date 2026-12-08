@@ -65,7 +65,7 @@ internal static class LauncherRollback
             // Never update the user's catalog choices or launch code until the
             // scoped registration, committed receipt and restored bytes agree.
             LauncherReviewState.ClearReminderAfterRollback(expected);
-            notice = $"Launcher {expected.Previous.Version} was restored.";
+            notice = $"Launcher {expected.Previous.PackageLabel} was restored.";
             if (rejectedBuild is null)
             {
                 notice += "\n\nThe rejected update has no verified catalog build identity. Use Skip build in the catalog, then start Launcher.";

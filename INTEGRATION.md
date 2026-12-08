@@ -300,6 +300,17 @@ ZIPs. Those paths are implemented for Launcher. Products using the generic Setup
 capability can provide their own recovery and use the shared browser to expose
 older packages.
 
+### Independently numbered Launcher packages
+
+Launcher ZIPs with a `Launcher.package.json` identity manifest use
+`requires = ["launcher-package-version"]` in the catalog. The root directory
+continues to use the catalog package version. After authenticating the archive,
+Updater uses the manifest to find the retained Launcher executable and binds
+its actual hash to the full package version and catalog Build ID in the Setup
+transaction. Earlier clients leave this capability out of their supported
+installer choices. Publish a compatible Client before offering packages that
+use it.
+
 ## Verify a new integration
 
 1. Build and sign a small pair of numbered packages. Publish both in a staging

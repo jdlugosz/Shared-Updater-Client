@@ -20,7 +20,11 @@ internal sealed record LauncherRegisteredTarget(InstallScope Scope, string Direc
         string.Equals(Directory, other.Directory, StringComparison.OrdinalIgnoreCase);
 }
 
-internal sealed record LauncherReceiptBuild(string Version, string Sha256);
+internal sealed record LauncherReceiptBuild(string Version, string Sha256, string? PackageVersion = null, string? ArchiveVersion = null)
+{
+    internal string PackageLabel => PackageVersion ?? Version;
+    internal string ArchiveLabel => ArchiveVersion ?? PackageLabel;
+}
 
 internal sealed record LauncherUpdateReceipt(
     Guid TransactionId, DateTimeOffset CommittedUtc, LauncherReceiptBuild Previous, LauncherReceiptBuild Current,
@@ -107,8 +111,10 @@ internal static class LauncherUpdateReceiptReader
                     DateTimeStyles.None, out var committedUtc) || committedUtc.Offset != TimeSpan.Zero ||
                 !ReadBuild(update, "Previous", out var previous, out var previousVersion) ||
                 !ReadBuild(update, "Current", out var current, out var currentVersion) ||
-                previous.Sha256 == current.Sha256 || previousVersion == currentVersion ||
-                currentVersion != registeredVersion || !ManifestAgrees(root, current))
+                (previousVersion == currentVersion && previous.Sha256 != current.Sha256) ||
+                (previousVersion != currentVersion && previous.Sha256 == current.Sha256) ||
+                !TryReadVersion(previous.PackageLabel, out var previousPackage) || !TryReadVersion(current.PackageLabel, out var currentPackage) ||
+                previousPackage == currentPackage || currentPackage != registeredVersion || !ManifestAgrees(root, current))
                 return null;
 
             var receipt = new LauncherUpdateReceipt(transaction, committedUtc, previous, current, target with { Directory = directory },
@@ -157,7 +163,8 @@ internal static class LauncherUpdateReceiptReader
                 root.TryGetProperty("QuickRollback", out _) || !root.TryGetProperty("LastRollback", out var rollback) ||
                 !UniqueProperties(rollback, count: 3) || !IsSchemaOne(rollback) ||
                 !TryReadTransaction(rollback, out Guid transaction) ||
-                !ReadBuild(rollback, "Restored", out var restored, out var version) || version != registeredVersion ||
+                !ReadBuild(rollback, "Restored", out var restored, out _) ||
+                !TryReadVersion(restored.PackageLabel, out var package) || package != registeredVersion ||
                 !ManifestAgrees(root, restored) ||
                 InspectExecutable(Path.Combine(directory, ActiveName), restored.Sha256) != LauncherActiveState.MatchesReceipt ||
                 InspectExecutable(Path.Combine(directory, $"Launcher-R{restored.Version}.exe"), restored.Sha256) != LauncherActiveState.MatchesReceipt)
@@ -175,7 +182,7 @@ internal static class LauncherUpdateReceiptReader
         try
         {
             string previousName = $"Launcher-R{receipt.Previous.Version}.exe";
-            if (receipt.ActiveState != LauncherActiveState.MatchesReceipt ||
+            if (receipt.ActiveState != LauncherActiveState.MatchesReceipt || receipt.Current.Sha256 == receipt.Previous.Sha256 ||
                 !root.TryGetProperty("QuickRollback", out var proof) || !UniqueProperties(proof, count: 2) ||
                 !IsSchemaOne(proof) || !TryReadTransaction(proof, out Guid transaction) || transaction != receipt.TransactionId ||
                 !LauncherMaintenanceTrust.IsTrusted(receipt.Target, ActiveName, previousName))
@@ -236,6 +243,9 @@ internal static class LauncherUpdateReceiptReader
             var manifest = document.RootElement;
             return ManifestMatchesInstallation(manifest, target) &&
                 GetString(manifest, "SetupTransaction") == attempt.TransactionId.ToString("N") &&
+                (!manifest.TryGetProperty("PackageVersion", out _) ||
+                    (TryReadVersion(attempt.Version, out var offered) && GetString(manifest, "PackageVersion") == offered.ToString() &&
+                        GetString(manifest, "PackageBuild") == expected.Build)) &&
                 manifest.TryGetProperty("ArchiveHistory", out var history) && UniqueProperties(history) && IsSchemaOne(history) &&
                 ReadArchiveIdentity(history, "Current") == expected &&
                 InspectExecutable(Path.Combine(directory, ActiveName), attempt.Sha256) == LauncherActiveState.MatchesReceipt;
@@ -372,11 +382,16 @@ internal static class LauncherUpdateReceiptReader
     {
         build = null!;
         version = null!;
-        if (!update.TryGetProperty(name, out var data) || !UniqueProperties(data, count: 2) ||
+        if (!update.TryGetProperty(name, out var data) || !UniqueProperties(data) ||
             GetString(data, "Version") is not string label || !TryReadVersion(label, out version) ||
             GetString(data, "Sha256") is not string hash || !IsSha256(hash))
             return false;
-        build = new LauncherReceiptBuild(label, hash);
+        int count = data.EnumerateObject().Count();
+        string? package = GetString(data, "PackageVersion"), archive = GetString(data, "ArchiveVersion");
+        if (count != 2 && (count != 4 || package is null || !TryReadVersion(package, out var normalized) ||
+            package != normalized.ToString() || archive is null || !TryReadVersion(archive, out var archiveNumber) || archiveNumber != normalized))
+            return false;
+        build = new LauncherReceiptBuild(label, hash, package, archive);
         return true;
     }
 

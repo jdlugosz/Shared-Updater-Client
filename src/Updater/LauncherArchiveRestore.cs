@@ -25,8 +25,8 @@ internal static class LauncherArchiveRestore
         if (feed.Suite != "launcher" || receipt.ArchiveHistory is not { } history)
             return null;
 
-        Artifact[] current = Find(history.Current, receipt.Current.Version);
-        Artifact[] previous = Find(history.Previous, receipt.Previous.Version);
+        Artifact[] current = Find(history.Current, receipt.Current.ArchiveLabel);
+        Artifact[] previous = Find(history.Previous, receipt.Previous.ArchiveLabel);
         return current.Length == 1 && previous.Length == 1 ? (current[0], previous[0]) : null;
 
         Artifact[] Find(LauncherArchiveIdentity identity, string version) => feed.Artifacts.Where(artifact =>
@@ -39,8 +39,8 @@ internal static class LauncherArchiveRestore
         try
         {
             if (receipt.ArchiveHistory is null || receipt.ActiveState != LauncherActiveState.MatchesReceipt ||
-                !UpdatePolicy.TryReadNumericVersion(receipt.Current.Version, out var currentVersion) ||
-                !UpdatePolicy.TryReadNumericVersion(receipt.Previous.Version, out var previousVersion) || previousVersion >= currentVersion ||
+                !UpdatePolicy.TryReadNumericVersion(receipt.Current.PackageLabel, out var currentVersion) ||
+                !UpdatePolicy.TryReadNumericVersion(receipt.Previous.PackageLabel, out var previousVersion) || previousVersion >= currentVersion ||
                 FileVersionInfo.GetVersionInfo(Path.Combine(receipt.Target.Directory, "Launcher.exe")).Comments != "Launcher distribution: Release" ||
                 !CanRestore(receipt) || HasInterruptedRestore(receipt.Target))
                 return;

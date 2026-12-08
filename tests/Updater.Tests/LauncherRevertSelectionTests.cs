@@ -50,6 +50,21 @@ internal static class LauncherRevertSelectionTests
             LauncherArchiveRestore.FindPair(Feed(archived), receipt) is null &&
             LauncherArchiveRestore.FindPair(Feed(newer, archived, archived), receipt) is null,
             "Missing or ambiguous archive evidence cannot authorize cleanup or archive restore.");
+
+        var release = archived with { Build = "launcher-release-1-2", Version = "1.2" };
+        var patch = newer with { Build = "launcher-release-1-2-0-3", Version = "1.2.0.3",
+            Requirements = [ProductInstaller.LauncherPackageCapability] };
+        const string unchanged = "9A6506AA98E9D49DC3A46AFEEF9823F17F915387AE0E25B6E6E540FEB7AC42A1";
+        var packageOnly = receipt with
+        {
+            Current = new("1.2", unchanged, "1.2.0.3", "1.2.0.3"), Previous = new("1.2", unchanged),
+            Target = target with { DisplayVersion = patch.Version },
+            ArchiveHistory = new(LauncherArchiveIdentity.FromArtifact(patch), LauncherArchiveIdentity.FromArtifact(release))
+        };
+        var attempt = new ProductInstaller.SetupAttempt(packageOnly.TransactionId, patch.Version, unchanged, patch.Build);
+        Check(LauncherRecovery.FindCommittedSetup(attempt, null, packageOnly) == packageOnly &&
+            LauncherArchiveRestore.FindPair(Feed(patch, release), packageOnly) == (patch, release),
+            "An unchanged Launcher executable must still identify the exact two catalog packages, including a legacy label.");
     }
 
     private static void Check(bool condition, string message)
