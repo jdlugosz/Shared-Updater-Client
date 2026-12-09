@@ -3,7 +3,7 @@
 
 param(
     [ValidatePattern('\A[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}(?:\.[0-9]{1,5})?\z')]
-    [string] $Version = '1.2.0.0',
+    [string] $Version = '1.2.1.0',
     [string] $DotNet = 'dotnet',
     [string] $Wix = 'wix',
     [string] $NetfxExtension = 'WixToolset.Netfx.wixext',
@@ -22,12 +22,16 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $parsedVersion = [version]$Version
-if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVersion.Build -gt 65535 -or
-    $parsedVersion.Revision -gt 65535 -or ($parsedVersion.Revision -ge 0 -and $parsedVersion.Build -ne 0)) {
-    throw 'Use major.minor.0.revision for new builds, with Windows Installer version field limits.'
+if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVersion.Build -gt 65535) {
+    throw 'Version components exceed Windows Installer field limits.'
 }
+if ($parsedVersion.Revision -ge 0 -and ($parsedVersion.Build -gt 255 -or $parsedVersion.Revision -gt 255)) {
+    throw 'For major.minor.patch.revision, use patch and revision values from 0 through 255.'
+}
+# MSI compares three fields. Pack the last two into its 16-bit build field
+# so MSI and Updater see the same order within each four-part release series.
 $msiVersion = if ($parsedVersion.Revision -lt 0) { $parsedVersion.ToString(3) }
-    else { '{0}.{1}.{2}' -f $parsedVersion.Major, $parsedVersion.Minor, $parsedVersion.Revision }
+    else { '{0}.{1}.{2}' -f $parsedVersion.Major, $parsedVersion.Minor, (256 * $parsedVersion.Build + $parsedVersion.Revision) }
 $BaFunctionsInclude = (Resolve-Path -LiteralPath $BaFunctionsInclude).Path
 $BootstrapperInclude = (Resolve-Path -LiteralPath $BootstrapperInclude).Path
 function Resolve-VerificationCertificate {

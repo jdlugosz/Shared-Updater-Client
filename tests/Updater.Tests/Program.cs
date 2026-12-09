@@ -328,6 +328,12 @@ static void ChooseUpdaterUpgrade()
         UpdatePolicy.FindUpdaterUpgrade(bothTracks, "1.0.9.0", "windows-x64") == release &&
         UpdatePolicy.CanInstallUpdater(release, "1.0.8.0", "windows-x64"),
         "A newer Release Setup can be installed, and is selected when Development has no eligible upgrade.");
+    var releasePatch = release with { Version = "1.2.1.0" };
+    var patchFeed = feed with { Artifacts = [releasePatch] };
+    Require(UpdatePolicy.FindUpdaterUpgrade(patchFeed, "1.2.0.0", "windows-x64") == releasePatch &&
+        UpdatePolicy.FindAutomaticUpdaterUpgrade(patchFeed, "1.2.0.0", "windows-x64") == releasePatch &&
+        UpdatePolicy.FindAutomaticUpdaterUpgrade(patchFeed, "1.2.1.0", "windows-x64") is null,
+        "A four-part Release patch upgrades the preceding Release without offering itself again.");
     foreach (var unsupported in new[] {
         scoped with { Version = "1.0.8" },
         scoped with { Version = "1.0.9-preview" },
