@@ -16,11 +16,16 @@ param(
     [string] $LauncherArchiveSigningCertificate,
     [string] $UpdaterSetupSigningCertificate,
     [string] $LauncherArchiveReleaseSigningCertificate,
-    [string] $UpdaterSetupReleaseSigningCertificate
+    [string] $UpdaterSetupReleaseSigningCertificate,
+    [scriptblock] $SignBatch
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+if ($SignArtifact -and $SignBatch) {
+    throw 'Specify either -SignArtifact or -SignBatch.'
+}
+$signingEnabled = $SignArtifact -or $SignBatch
 $parsedVersion = [version]$Version
 if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVersion.Build -gt 65535) {
     throw 'Version components exceed Windows Installer field limits.'
@@ -77,14 +82,41 @@ function Invoke-BuildTool {
 }
 
 function Invoke-ArtifactSigning {
-    param([string] $Path)
+    param([string[]] $Paths)
 
-    & $SignArtifact $Path | Out-Host
-    $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate -or !$signature.TimeStamperCertificate) {
-        throw "Signing did not produce a trusted, timestamped signature on $Path ($($signature.Status))."
+    if ($SignBatch) {
+        & $SignBatch $Paths | Out-Host
     }
-    return $signature
+    foreach ($path in $Paths) {
+        if ($SignArtifact) {
+            & $SignArtifact $path | Out-Host
+        }
+        $signature = Get-AuthenticodeSignature -LiteralPath $path
+        if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate -or !$signature.TimeStamperCertificate) {
+            throw "Signing did not produce a trusted, timestamped signature on $path ($($signature.Status))."
+        }
+        $signature
+    }
+}
+
+function Confirm-PackagedClient {
+    param([string] $Msi, [string] $PayloadDirectory, [string[]] $Names, [string] $InspectionDirectory)
+
+    $layout = Join-Path $InspectionDirectory 'payload.wxs'
+    Invoke-BuildTool $Wix (@('msi', 'decompile', $Msi, '-x', $InspectionDirectory, '-o', $layout) + $wixEula) | Out-Host
+    [xml]$manifest = Get-Content -LiteralPath $layout -Raw
+    $files = $manifest.GetElementsByTagName('File', $manifest.DocumentElement.NamespaceURI)
+    foreach ($name in $Names) {
+        $entries = @($files | Where-Object { $_.GetAttribute('Name') -ceq $name })
+        if ($entries.Count -ne 1 -or $entries[0].GetAttribute('Id') -cnotmatch '\A[A-Za-z_][A-Za-z0-9_.]*\z') {
+            throw "The signed MSI does not contain exactly one $name."
+        }
+        $extracted = Join-Path (Join-Path $InspectionDirectory 'File') ($entries[0].GetAttribute('Id'))
+        $signedHash = (Get-FileHash -LiteralPath (Join-Path $PayloadDirectory $name)).Hash
+        if ((Get-FileHash -LiteralPath $extracted).Hash -cne $signedHash) {
+            throw "The signed MSI contains different bytes for $name."
+        }
+    }
 }
 
 Push-Location -LiteralPath $PSScriptRoot
@@ -100,7 +132,7 @@ try {
     $nativeDir = "obj\$Version"
     New-Item -ItemType Directory -Force -Path $outputDir, $nativeDir | Out-Null
     $packageDir = $outputDir
-    if ($SignArtifact) {
+    if ($signingEnabled) {
         $signedDir = Join-Path $outputDir 'signed'
         if (Test-Path -LiteralPath $signedDir) {
             throw "A signed build already exists at $signedDir. Use a new version for a new release."
@@ -135,6 +167,19 @@ try {
     }
     Invoke-BuildTool $DotNet $publishArgs
 
+    $payloadDirectory = $publishDir
+    $clientNames = 'Updater.exe', 'Updater.dll'
+    if ($signingEnabled) {
+        $payloadDirectory = Join-Path $workDir 'payload'
+        Copy-Item -LiteralPath $publishDir -Destination $payloadDirectory -Recurse
+        # Updater.dll contains the product verification certificates. Sign the
+        # assembly and its apphost before Windows Installer captures their bytes.
+        $clientPaths = foreach ($name in $clientNames) { Join-Path $payloadDirectory $name }
+        $payloadSigners = foreach ($signed in (Invoke-ArtifactSigning $clientPaths)) {
+            $signed.SignerCertificate.Thumbprint
+        }
+    }
+
     $config = Get-Content -LiteralPath (Join-Path $publishDir 'Updater.runtimeconfig.json') -Raw | ConvertFrom-Json
     $desktop = $config.runtimeOptions.frameworks | Where-Object { $_.name -eq 'Microsoft.WindowsDesktop.App' }
     $minimumVersion = [version] $desktop.version
@@ -162,10 +207,12 @@ try {
     # Preserve the upgrade family for the 1.0.0 Just me test package.
     Invoke-BuildTool $Wix ($wixBuild + @(
         '-d', 'UpgradeCode={BB8D5AD4-FD25-4BFB-8ECF-D206C779D928}',
-        '-d', "Version=$Version", '-d', "MsiVersion=$msiVersion", '-d', "PublishDir=$publishDir", '-d', "RuntimeVersion=$minimumVersion",
+        '-d', "Version=$Version", '-d', "MsiVersion=$msiVersion", '-d', "PublishDir=$payloadDirectory", '-d', "RuntimeVersion=$minimumVersion",
         '-d', "IdentityActionPath=$(Join-Path $PSScriptRoot $identityDll)", '-o', $msi, $msiSource))
-    if ($SignArtifact) {
+    if ($signingEnabled) {
         $null = Invoke-ArtifactSigning $msi
+        Confirm-PackagedClient -Msi $msi -PayloadDirectory $payloadDirectory -Names $clientNames `
+            -InspectionDirectory (Join-Path $workDir 'msi-inspection')
         # Burn retains the build-time filename for its elevated and cached engine.
         $bundle = Join-Path $workDir ([IO.Path]::GetFileName($setup))
     }
@@ -177,12 +224,15 @@ try {
         '-d', "RuntimeSize=$($runtime.size)", '-d', "RuntimeHash=$($runtime.sha512)",
         '-d', "RuntimeFileName=$runtimeFileName", '-o', $bundle, $bundleSource))
 
-    if ($SignArtifact) {
+    if ($signingEnabled) {
         $engine = Join-Path $workDir 'BurnEngine.exe'
         Invoke-BuildTool $Wix (@('burn', 'detach') + $wixEula + @($bundle, '-engine', $engine))
         $null = Invoke-ArtifactSigning $engine
         Invoke-BuildTool $Wix (@('burn', 'reattach') + $wixEula + @($bundle, '-engine', $engine, '-o', $setup))
         $signature = Invoke-ArtifactSigning $setup
+        if (@($payloadSigners | Where-Object { $_ -cne $signature.SignerCertificate.Thumbprint }).Count) {
+            throw 'The installed Client executables must be signed by the same certificate as Setup.'
+        }
         $certificate = [IO.MemoryStream]::new($signature.SignerCertificate.RawData)
         try {
             $fingerprint = (Get-FileHash -InputStream $certificate).Hash

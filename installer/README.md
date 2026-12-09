@@ -68,20 +68,20 @@ Pop-Location
 
 The build outputs one MSI and one Setup executable under `installer\bin\<version>`. Pass `-Version major.minor.patch.revision` explicitly for publication. An even minor number identifies a Release. The Updater assembly, Setup bundle, Client registry entry, and filenames use the full version. Windows Installer compares three fields, so the MSI third field is `256 × patch + revision`, with both inputs limited to 0–255. For example, `1.2.0.0` maps to `1.2.0` and `1.2.1.0` maps to `1.2.256`. Historical three-component versions retain their original MSI version when reproduced. Update `desktop-runtime-x64.json` from Microsoft’s release metadata when updating the prerequisite and verify the size and SHA-512. The MSI’s minimum runtime version comes from the Updater’s published runtime configuration. [Windows Installer ProductVersion](https://learn.microsoft.com/windows/win32/msi/productversion) · [Microsoft download verification](https://learn.microsoft.com/en-us/dotnet/core/install/windows#verify-the-download)
 
-The default build produces unsigned local test packages. For a public release, pass a signing command as `-SignArtifact` to the same build invocation. It receives the full path of each file and must sign and timestamp it in place. Build signs the MSI before embedding it, signs the detached Burn engine, then signs the reassembled Setup executable. [WiX signing](https://docs.firegiant.com/wix/tools/signing/)
+The default build produces unsigned local test packages. For a public release, pass `-SignBatch` a command that receives an array of full file paths and signs and timestamps them in place. The first batch contains `Updater.exe` and `Updater.dll`, which must be signed before creating the MSI. The DLL contains the pinned public certificates used to verify downloads. The MSI, detached Burn engine, and reassembled Setup executable are then signed in three successive calls. Use `-SignArtifact` if your signing command takes a single path per call. [WiX signing](https://docs.firegiant.com/wix/tools/signing/)
 
 For a certificate in the current user's personal store, the signing command can call Windows SDK SignTool as shown below. Set `$signTool`, `$thumbprint`, and `$timestampUrl` for the selected signer first. [Microsoft SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 
 ```powershell
 $sign = {
-    param([string] $Path)
-    & $signTool sign /sha1 $thumbprint /fd SHA256 /tr $timestampUrl /td SHA256 $Path
-    if ($LASTEXITCODE -ne 0) { throw "SignTool failed for $Path." }
+    param([string[]] $paths)
+    & $signTool sign /sha1 $thumbprint /fd SHA256 /tr $timestampUrl /td SHA256 @paths
+    if ($LASTEXITCODE -ne 0) { throw "SignTool failed ($LASTEXITCODE)." }
 }.GetNewClosure()
-.\Build.ps1 -Wix $wix -AcceptWixEula -SignArtifact $sign
+.\Build.ps1 -Wix $wix -AcceptWixEula -SignBatch $sign
 ```
 
-The signed build verifies trust and timestamp on all three signatures. It puts the final packages in `installer\bin\<version>\signed` and prints `LAUNCHER_UPDATER_SIGNER_SHA256` for the final Setup certificate. Publish that exact Setup at its versioned URL and link it from the [Shared Updater Client download page](https://updates.dlugosz.enterprises/downloads/shared-updater/). Use the published URL and the printed fingerprint to enable Launcher's PowerShell bootstrap. Keep the versioned executable available for Launcher builds that pin that specific signer certificate.
+The signed build verifies trust and timestamp on all five signatures. It extracts the EXE and DLL from the signed MSI, checks that they match the verified signed files byte for byte, and confirms that both use the Setup signer's certificate. It puts the final packages in `installer\bin\<version>\signed` and prints `LAUNCHER_UPDATER_SIGNER_SHA256` for the final Setup certificate. Publish that exact Setup at its versioned URL and link it from the [Shared Updater Client download page](https://updates.dlugosz.enterprises/downloads/shared-updater/). Use the published URL and the printed fingerprint to enable Launcher's PowerShell bootstrap. Keep the versioned executable available for Launcher builds that pin that specific signer certificate.
 
 For prerelease testing, use the separate self-signed development certificate with `-SignArtifact`. Keep the development Setup in a `*-prerelease` download directory and its URL and certificate pin in a development-only Launcher build. Testers verify the public certificate's fingerprint with the release operator and explicitly trust it in their own Windows test account. Keep the formal release credential with the release operator and provide its signing command only for the formal release.
 
